@@ -13,6 +13,9 @@ orca orchestration worker-release --environment local --dispatch "$DISPATCH" --j
 orca orchestration worker-stop --environment local --dispatch "$DISPATCH" --json
 conflux handoff publish --dir "$HANDOFF_DIR" --file handoff.md
 conflux handoff verify --dir "$HANDOFF_DIR" --file handoff.md
+conflux evolve record --project "$PROJECT" --run-id "$RUN" --category gate_block --target "$TARGET" --symptom "$SYMPTOM" --root-cause "$CAUSE" --evidence "$EVIDENCE" --impact "$IMPACT"
+conflux evolve list --json --status open
+conflux evolve resolve --id "$PROPOSAL_ID" --status accepted
 ```
 
 - `--environment local` 固定本机，远端参照 Orca placement 指南。所有路由的 `--model` 精确匹配策略中 agent/profile；`--json` 必填，退出 0 且有 `dispatchId` 才记账。
@@ -21,3 +24,4 @@ conflux handoff verify --dir "$HANDOFF_DIR" --file handoff.md
 - `--worktree current` 指协调者工作区；已有执行工作树用 `--worktree path:<child-dir>`。`--cwd` 不决定放置。需保留终端时传 `--keep-open`。
 - 回执未知先查 `request-show`；释放和止损使用对应 Dispatch ID。
 - handoff 为 LF 结尾的 6 行 Markdown，字段依次为 `# <Title>` / `ID: <id>` / `Run: <run>` / `Task: <task>` / `Dispatch: <dispatch>` / `Next: <next>`。目录须已存在。publish 为 0 新建、10 已存在且一致、11 冲突；verify 为 0 一致、11 冲突；缺文件或目录为 2。publish 返回 0 或 10 后继续 verify。
+- evolve 仅用于冻结执行期；结案可用 `--category` 批量处理，规则或 Skill 变更须人工冻结。

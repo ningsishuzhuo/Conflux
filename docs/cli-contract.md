@@ -56,3 +56,20 @@ Next: <next>
 ID 必须完全匹配 `^[A-Za-z0-9._-]+$`且不能为 `.` 或 `..`。目标为 `<dir>/<ID>.md`，以同目录原子发布并按字节核验内容。发布结果为 `0`（created）、`10`（duplicate）、`11`（conflict）、`2`（invalid）。核验返回 `0` 表示匹配，`11` 表示内容冲突，`2` 表示输入无效或文件缺失。
 
 内容校验失败时，退出码为 `2`，stderr 给出具体原因（如 CRLF、缺少末尾 LF、行数不符、字段前缀错误或空值）及上述六行模板。`handoff --help`、`handoff publish --help` 和 `handoff verify --help` 均展示六行 LF 格式。
+
+## evolve
+
+```sh
+conflux evolve record --project PROJECT --run-id RUN --category gate_block --target TARGET --symptom SYMPTOM --root-cause CAUSE --evidence EVIDENCE --impact IMPACT
+conflux evolve list --json --status open
+conflux evolve resolve --id PROPOSAL_ID --status accepted
+conflux evolve resolve --category gate_block --status superseded
+```
+
+- 三个子命令均支持 `--dir`，优先于 `CONFLUX_EVOLUTION_DIR`，默认目录为 `~/.local/state/conflux/evolution/`。
+- `record` 的 `--evidence` 和 `--impact` 可省略。类别限 `routing_miss`、`checklist_gap`、`edge_case`、`rework`、`gate_block`、`doc_drift`。非法类别以非零退出。
+- `record` 新增事件到 `events.jsonl` 时输出 `recorded`。`target` 去除首尾空白，将反斜杠转为斜杠，去除前导 `./` 与冗余斜杠，保留大小写且不解析符号链接。归一后为空或 `.` 时退出码为 2。去重与聚合也使用历史事件归一后的目标。同一 `(project, run_id, category, target)` 重提时输出 `duplicate`，退出码为 0，事件保持原样。若先前已提交事件但提案写入失败，即使以空 `--impact` 重放，也会根据同类同目标已保存事件中的非空影响及触发条件补齐提案；已同步的提案保持原样。
+- 本次影响为空白时仅记事件。本次影响非空时，同类同目标累计涉及至少两个项目、同一项目至少三个不同运行，或类别为 `gate_block`，任一条件满足即创建或更新 `proposals/<id>.md` 为 `open`。后续符合条件的新事件可重新打开 `accepted` 或 `superseded` 提案。`rejected` 提案保持原样，新事件照常记录。
+- `list` 为只读，`--json` 返回含 `events` 与 `proposals` 数组的对象，`--status` 仅筛选提案。
+- `resolve` 要求在 `--id` 和 `--category` 中二选一，只结案匹配的 `open` 提案。结案状态为 `accepted`、`rejected` 或 `superseded`，输出 `resolved: N`。改写规则或 Skill 须人工冻结。
+- 退出码为 0 表示成功（含重复事件或零条匹配）；1 表示 I/O 或数据错误；2 表示参数错误，含空白的必填记录值。
