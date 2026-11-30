@@ -3,7 +3,7 @@
 [![Tests](https://github.com/ningsishuzhuo/Conflux/actions/workflows/test.yml/badge.svg)](https://github.com/ningsishuzhuo/Conflux/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**状态：Alpha，当前版本 v0.4.0，接口可能调整。**
+**状态：Alpha，当前版本 v0.5.0，接口可能调整。**
 
 Conflux 是一个采用 MIT 许可的开源协作工具，由仅依赖 Python 标准库的轻量命令行工具（CLI）、共用协作规则和按需加载的技能组成。协调者可以用它控制 Antigravity（AGY）在五小时滚动窗口内的派单量，防止误用付费模型，并把已验收的任务交给新会话继续推进。Conflux 检查派单、记录成功回执和核验交接文件，任务执行与会话生命周期由 [Orca](https://github.com/stablyai/orca) 负责。
 
@@ -181,7 +181,11 @@ conflux handoff verify --dir handoffs --file handoff.md
 | `publish` | `0` 新建，`10` 同名同内容，`11` 同名但内容冲突，`2` 输入无效或缺少所需文件、目录。 |
 | `verify` | `0` 内容匹配，`11` 内容冲突，`2` 输入无效或缺少所需文件、目录。 |
 
-`conflux --help` 的顶层列表只显示 `dispatch`，因为入口单独分流 `usage` 和 `handoff`。完整帮助请分别运行 `conflux dispatch --help`、`conflux usage --help` 和 `conflux handoff --help`。参数和错误处理见 [CLI 契约](docs/cli-contract.md)。
+`conflux --help` 的顶层列表只显示 `dispatch`，因为入口单独分流 `usage`、`handoff` 和 `evolve`。完整帮助请分别运行 `conflux dispatch --help`、`conflux usage --help`、`conflux handoff --help` 和 `conflux evolve --help`。参数和错误处理见 [CLI 契约](docs/cli-contract.md)。
+
+### conflux evolve
+
+在冻结执行期因 gate 停机或进入第 3 次返工时，用 `conflux evolve record` 记录事件。用 `conflux evolve list --status open` 查看待审提案，人工审阅后用 `conflux evolve resolve` 登记结论。参数和触发条件见 [CLI 契约](docs/cli-contract.md#evolve)。
 
 ## 术语速查
 
@@ -201,6 +205,7 @@ conflux handoff verify --dir handoffs --file handoff.md
 | --- | --- |
 | [`bin/conflux`](bin/conflux)、[`bin/conflux.cmd`](bin/conflux.cmd)、[`install.sh`](install.sh) | Unix 和 Windows 入口、Unix 安装脚本。 |
 | [`conflux.py`](conflux.py)、[`conflux_usage.py`](conflux_usage.py)、[`conflux_handoff.py`](conflux_handoff.py) | 派单与入口分流、用量统计、交接发布和核验。 |
+| [`conflux_evolve.py`](conflux_evolve.py) | 记录执行事件、查看和结案改进提案。 |
 | [`policy.json`](policy.json)、[`examples/`](examples/) | 路由示例与客户端配置示例。 |
 | [`.agents/skills/`](.agents/skills/)、[`tests/`](tests/) | 按需技能与自动化测试。 |
 | [`AGENTS.md`](AGENTS.md)、[`CLAUDE.md`](CLAUDE.md)、[`GEMINI.md`](GEMINI.md) | 共用规则、Claude Code 和 Gemini CLI 的规则入口。 |
@@ -222,12 +227,8 @@ python3 -m unittest discover -s tests -v
 
 - **v0.1.0** 发布 Alpha，提供派单准入、五小时窗口和交接命令。
 - **v0.2.0** 加入默认 DSH 路由和按需自主推进技能。**v0.2.1** 收紧派单与自主推进规则，并加入五小时 AGY 协调会话 token 统计。
-- **v0.3.0** 精简共用协作规则，按动作加载验收与异常处理说明。**v0.3.1** 收紧执行边界与会话交接流程。
-- **v0.3.2** 从用户视角重写 README，修复 Windows 和不同 Python 版本下的单测问题，精简升级技能入口以及审查和止损规则。
-- **v0.4.0** 新增轻量自进化机制 `conflux evolve record/list/resolve`，对目标做词法归一，保留 `rejected` 提案状态，并支持以空 `impact` 重放已保存事件来补齐提案。冷层规则要求采纳提案并改写规则或 Skill 时用留出样例验证。
+- **v0.3.0** 精简共用协作规则，按动作加载验收与异常处理说明。**v0.3.1** 收紧执行边界与会话交接流程。**v0.3.2** 从用户视角重写 README，修复 Windows 和不同 Python 版本下的单测问题，精简升级技能入口以及审查和止损规则。
+- **v0.4.0** 支持记录冻结执行中的停机与返工，并集中审阅改进提案。
+- **v0.5.0** 改善交接报错提示和文档，完善自主推进的验收门禁与返工上限，让汇报更易读，并补充防止终端首次启动卡住的规则。
 
 项目采用 [MIT License](LICENSE)。
-
-## 冻结执行期进化记录
-
-在 gate 停机或进入第二次返工时，分别用 `gate_block` 或 `rework` 调用 `conflux evolve record`，填写项目、运行 ID、稳定目标、症状、根因和可核验证据。影响明确时填写 `--impact`。符合触发条件的事件会生成或更新提案，可用 `conflux evolve list --json --status open` 查看待审提案。人工审阅后，可用 `conflux evolve resolve --id "$PROPOSAL_ID" --status accepted` 将指定的待审提案登记为已采纳。数据默认保存在 `~/.local/state/conflux/evolution/`。采纳提案并据此改写规则或 Skill 须人工冻结，并附一个未用于拟定规则的留出样例。[CLI 参数与触发条件](docs/cli-contract.md#evolve)

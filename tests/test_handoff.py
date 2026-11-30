@@ -37,6 +37,50 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.handoff("publish", file=source), 0)
         self.assertEqual(self.final.read_bytes(), NOTE)
 
+    def test_missing_relative_file_reports_absolute_paths(self):
+        cwd = self.directory / "cwd"
+        cwd.mkdir()
+        source = self.directory / "input $HANDOFF_MARK %HANDOFF_MARK%.md"
+        for candidate_exists in (False, True):
+            with self.subTest(candidate_exists=candidate_exists):
+                if candidate_exists:
+                    source.write_bytes(NOTE)
+                result = subprocess.run(
+                    [sys.executable, str(CLI), "handoff", "publish", "--dir",
+                     str(self.directory), "--file", source.name],
+                    cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                    env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertTrue(any(
+                    line.endswith(f"Cannot read --file: {(cwd / source.name).resolve()}")
+                    for line in result.stderr.splitlines()
+                ), result.stderr)
+                self.assertIn("relative to the current working directory", result.stderr)
+                self.assertIn("Use an absolute path", result.stderr)
+                candidates = [
+                    line for line in result.stderr.splitlines()
+                    if line.startswith("candidate under --dir:")
+                ]
+                expected = [f"candidate under --dir: {source.resolve()}"] if candidate_exists else []
+                self.assertEqual(candidates, expected)
+                self.assertFalse(self.final.exists())
+
+    def test_missing_relative_file_omits_candidate_outside_directory(self):
+        cwd = self.directory / "work" / "cwd"
+        cwd.mkdir(parents=True)
+        directory = self.directory / "handoffs"
+        directory.mkdir()
+        (self.directory / "outside.md").write_bytes(NOTE)
+        result = subprocess.run(
+            [sys.executable, str(CLI), "handoff", "verify", "--dir",
+             str(directory), "--file", str(Path("..") / "outside.md")],
+            cwd=cwd, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Cannot read --file:", result.stderr)
+        self.assertNotIn("candidate under --dir:", result.stderr)
+
     def test_duplicate_and_conflict(self):
         self.assertEqual(self.handoff("publish"), 0)
         self.assertEqual(self.handoff("publish"), 10)

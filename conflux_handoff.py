@@ -1,9 +1,7 @@
 import argparse
-from contextlib import contextmanager
-import os
+from contextlib import contextmanager, suppress
+import os, re, sys
 from pathlib import Path
-import re
-import sys
 from uuid import uuid4
 
 
@@ -29,13 +27,7 @@ def exclusive_lock(path):
                 msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-HANDOFF_FORMAT = """Expected six nonempty UTF-8 handoff lines, each ending in LF:
-# <Title>
-ID: <id>
-Run: <run>
-Task: <task>
-Dispatch: <dispatch>
-Next: <next>"""
+HANDOFF_FORMAT = "Expected six nonempty UTF-8 handoff lines, each ending in LF:\n# <Title>\nID: <id>\nRun: <run>\nTask: <task>\nDispatch: <dispatch>\nNext: <next>"
 
 
 def handoff_id(content):
@@ -75,25 +67,36 @@ def publish(final, data):
         temporary.unlink()
 
 
+def file_read_error(source, directory, error):
+    absolute = source.absolute()
+    with suppress(OSError, RuntimeError, ValueError):
+        absolute = source.resolve()
+    message = f"Cannot read --file: {absolute}\n{error}\n--file is resolved relative to the current working directory. Use an absolute path."
+    with suppress(OSError, RuntimeError, ValueError):
+        candidate = (directory / source).resolve()
+        if not source.is_absolute() and candidate.is_relative_to(directory.resolve()) and candidate.is_file():
+            return f"{message}\ncandidate under --dir: {candidate}"
+    return message
+
+
 def handoff(argv):
-    parser = argparse.ArgumentParser(
-        prog="conflux.py handoff", allow_abbrev=False, epilog=HANDOFF_FORMAT,
-        formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(prog="conflux.py handoff", allow_abbrev=False, epilog=HANDOFF_FORMAT, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("action", choices=("publish", "verify"))
     parser.add_argument("--dir", required=True, type=Path)
     parser.add_argument("--file", required=True)
     args = parser.parse_args(argv)
+    data = None
     try:
         data = sys.stdin.buffer.read() if args.file == "-" else Path(args.file).read_bytes()
-        key = handoff_id(data.decode("utf-8"))
+        filename = handoff_id(data.decode("utf-8")) + ".md"
         directory = args.dir.resolve(strict=True)
-        final = directory / (key + ".md")
+        final = directory / filename
         if not directory.is_dir() or final.resolve().parent != directory:
             raise OSError("invalid handoff directory or destination")
         if args.action == "publish":
             return publish(final, data)
         return 0 if final.read_bytes() == data else 11
-    except ValueError as error:
-        parser.error(f"{error}\n{HANDOFF_FORMAT}")
-    except (OSError, RuntimeError) as error:
-        parser.error(str(error))
+    except (ValueError, OSError, RuntimeError) as error:
+        if data is None and args.file != "-":
+            parser.error(file_read_error(Path(args.file), args.dir, error))
+        parser.error(f"{error}\n{HANDOFF_FORMAT}" if isinstance(error, ValueError) else str(error))
