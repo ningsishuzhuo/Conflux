@@ -6,7 +6,7 @@ import time
 
 
 FAILURES = {"failed", "stopped", "cancelled", "canceled", "abandoned"}
-TRANSIENT = {"unverifiable", "lost"}
+STABLE_LIVENESS = {"live", "exited"}
 QUESTION_TYPES = {"question", "ask"}
 QUESTION_ATTENTION = {"question", "ask", "pending_question", "pending_ask",
                       "awaiting_reply", "awaiting_answer", "waiting_for_reply"}
@@ -45,29 +45,51 @@ def message_payload(message):
     return payload if isinstance(payload, dict) else {}
 
 
-def pending_question(messages, dispatch, worker):
-    worker_handles = (dispatch.get("assigneeHandle"), worker.get("agentTerminalHandle"))
-    replied = set()
+def answered_questions(messages):
+    answered = set()
     for message in messages:
         if message["type"] in {"reply", "answer"}:
             payload = message_payload(message)
-            replied.update(payload.get(key) for key in
-                           ("replyTo", "replyToMessageId", "messageId", "inReplyTo"))
+            for key in ("replyTo", "replyToMessageId", "messageId", "inReplyTo"):
+                target = message.get(key) if key != "messageId" else None
+                target = target or payload.get(key)
+                if isinstance(target, str):
+                    answered.add(target)
+        elif message["type"] in QUESTION_TYPES:
+            if message.get("answered") or message_payload(message).get("answered"):
+                answered.add(message["id"])
+    return answered
+
+
+def pending_question(shown, messages):
+    answered = answered_questions(messages)
+    dispatch = shown["dispatch"]
+    worker_handles = (dispatch.get("assigneeHandle"), shown["worker"].get("agentTerminalHandle"))
     for message in messages:
-        if message["type"] not in QUESTION_TYPES or message["id"] in replied:
+        if message["type"] not in QUESTION_TYPES or message["id"] in answered:
             continue
-        payload = message_payload(message)
+        owner = (message.get("dispatchId") or message.get("dispatch_id")
+                 or message_payload(message).get("dispatchId"))
         recipient = message.get("to_handle")
-        if (recipient and recipient in worker_handles) or message.get("answered") or payload.get("answered"):
-            continue
-        owner = payload.get("dispatchId") or message.get("dispatch_id")
-        if owner is not None:
-            matches = owner == dispatch["id"]
-        else:
-            sender = message.get("from_handle")
-            matches = bool(sender) and sender in worker_handles
-        if matches:
+        if owner == dispatch["id"] and not (recipient and recipient in worker_handles):
             return dict(messageId=message["id"], subject=message.get("subject"))
+
+    projection = shown["projection"]
+    attention = projection.get("attention") or {}
+    categories = {item.lower().replace("-", "_") for item in attention.get("categories", [])}
+    if not (attention.get("requiresAction") and categories & QUESTION_ATTENTION):
+        attention = {}
+    for source in (shown, projection, shown["worker"]):
+        observation = source.get("observation") or {}
+        for signal in (source.get("waitingOnHuman"), observation.get("agentWait")):
+            if not signal:
+                continue
+            evidence = signal if isinstance(signal, dict) else {}
+            message_id = evidence.get("messageId") or attention.get("messageId")
+            if message_id not in answered:
+                return dict(messageId=message_id, subject=evidence.get("subject") or attention.get("subject"))
+    if attention and attention.get("messageId") not in answered:
+        return dict(messageId=attention.get("messageId"), subject=attention.get("subject"))
     return None
 
 
@@ -105,14 +127,9 @@ def wait(argv):
             inbox = query(args.environment, "inbox", ("--run", run), deadline)
             if time.monotonic() >= deadline:
                 break
-            question = pending_question(inbox["messages"], dispatch, worker)
+            question = pending_question(shown, inbox["messages"])
             if question is not None:
                 return finish(3, "pending_ask", **question)
-            attention = projection["attention"]
-            categories = {item.lower().replace("-", "_") for item in attention["categories"]}
-            if attention["requiresAction"] and categories & QUESTION_ATTENTION:
-                return finish(3, "pending_ask", messageId=attention.get("messageId"),
-                              subject=attention.get("subject"))
             states = (dispatch["status"], worker["state"], projection["outcome"])
             failure = next((state for state in states if state in FAILURES), None)
             verdict = projection["liveness"]["verdict"]
@@ -120,12 +137,11 @@ def wait(argv):
                 return finish(4, "failed", detail=failure)
             if not isinstance(verdict, str) or not verdict:
                 raise ValueError("missing liveness verdict")
-            if verdict in TRANSIENT:
+            if verdict not in STABLE_LIVENESS:
                 detail = f"liveness={verdict}"
                 anomalies += 1
             else:
-                if (dispatch["status"] == "completed"
-                        and projection["outcome"] == "succeeded" and verdict != "live"):
+                if states == ("completed", "succeeded", "succeeded"):
                     return finish(0, "succeeded")
                 anomalies = 0
         except FileNotFoundError:

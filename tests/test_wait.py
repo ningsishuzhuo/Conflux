@@ -1,6 +1,9 @@
 import json
+import os
 from pathlib import Path
+import shlex
 import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -45,7 +48,7 @@ class WaitTests(unittest.TestCase):
 
     def test_unread_ask_from_worker(self):
         ask = {"id": "msg_5", "type": "ask", "read": 0,
-               "from_handle": "worker_target", "subject": "Which option?"}
+               "dispatchId": "ctx_target", "subject": "Which option?"}
         code, result, _ = self.poll([snapshot(), {"messages": [ask]}])
         self.assertEqual((code, result["messageId"]), (3, "msg_5"))
 
@@ -83,9 +86,59 @@ class WaitTests(unittest.TestCase):
                      snapshot(), {"messages": []}]
         self.assertEqual(self.poll(responses, timeout=30)[0], 0)
 
-    def test_live_completed_times_out(self):
-        self.assertEqual(self.poll([snapshot(verdict="live"), {"messages": []}],
-                                   timeout=3)[0], 124)
+    def test_completed_live_succeeds(self):
+        self.assertEqual(self.poll([snapshot(verdict="live"), {"messages": []}])[0], 0)
+
+    def test_in_progress_live_times_out(self):
+        self.assertEqual(self.poll(
+            [snapshot("dispatched", "live", "in_progress"), {"messages": []}],
+            timeout=3,
+        )[0], 124)
+
+    def test_unknown_verdict_hits_anomaly_limit(self):
+        responses = [snapshot(verdict="unknown"), {"messages": []}] * 3
+        self.assertEqual(self.poll(responses, timeout=30)[0], 4)
+
+    def test_reused_handle_does_not_link_untagged_question(self):
+        messages = [{"id": "msg_old", "type": "question", "read": 0,
+                     "from_handle": "worker_target"}]
+        self.assertEqual(self.poll([snapshot(), {"messages": messages}])[0], 0)
+
+    def test_projection_question_already_answered(self):
+        attention = {"requiresAction": True, "categories": ["pending_question"],
+                     "messageId": "msg_4"}
+        messages = [{"id": "msg_5", "type": "reply", "replyToMessageId": "msg_4"}]
+        self.assertEqual(self.poll([snapshot(attention=attention), {"messages": messages}])[0], 0)
+
+    def test_worker_show_waiting_for_human(self):
+        for evidence in ({"waitingOnHuman": True},
+                         {"observation": {"agentWait": {"messageId": "msg_4"}}}):
+            with self.subTest(evidence=evidence):
+                code, result, _ = self.poll([snapshot() | evidence, {"messages": []}])
+                self.assertEqual((code, result["status"]), (3, "pending_ask"))
+
+    def test_cli_succeeds_for_completed_live_worker(self):
+        worker = shlex.quote(json.dumps({"result": snapshot(verdict="live")}))
+        inbox = shlex.quote(json.dumps({"result": {"messages": []}}))
+        with TemporaryDirectory() as directory:
+            orca = Path(directory) / "orca"
+            orca.write_text(
+                "#!/bin/sh\ncase \"$2\" in\n"
+                f"worker-show) printf '%s\\n' {worker} ;;\n"
+                f"inbox) printf '%s\\n' {inbox} ;;\n"
+                "*) exit 1 ;;\nesac\n",
+                encoding="utf-8",
+            )
+            orca.chmod(0o755)
+            env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"])
+            result = subprocess.run(
+                [ROOT / "bin/conflux", "wait", "--dispatch", "ctx_target",
+                 "--timeout", "2", "--json"],
+                env=env, capture_output=True, text=True,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertEqual(json.loads(result.stdout),
+                         {"dispatchId": "ctx_target", "status": "succeeded"})
 
     def test_cli_rejects_bad_arguments(self):
         for arguments in ([], ["--dispatch", "id", "--interval", "nan"],

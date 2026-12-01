@@ -52,10 +52,10 @@ conflux wait --dispatch <dispatch_id> [--run <run_id>] [--environment local] [--
 
 | 退出码 | 含义 |
 |---|---|
-| `0` | 没有待答问题，派单已成功完成，且 liveness 允许退出。 |
+| `0` | 没有待答问题，派单已结算成功，且 liveness 为 `live` 或 `exited`。 |
 | `2` | 参数无效、Run 与派单不匹配或找不到 Orca CLI。 |
 | `3` | 有关联的待答问题，即使派单已显示完成。 |
-| `4` | 明确失败或停止，或连续三轮出现查询异常或 `unverifiable` / `lost`。 |
+| `4` | 明确失败或停止，或连续三轮出现查询异常或 liveness 为 `unverifiable`、`lost` 或未知值。 |
 | `124` | 达到总时限。 |
 
 默认输出一条状态摘要。`--json` 输出一个对象，包含 `dispatchId` 和 `status`，待答时另含 `messageId` 和 `subject`（Orca 未提供的字段为 `null`），有诊断时另含 `detail`。参数解析错误由 CLI 输出到 stderr。
