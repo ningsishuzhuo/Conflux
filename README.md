@@ -156,6 +156,16 @@ conflux usage
 
 例如，窗口内有 3 次 Codex 派单、0 次 AGY 派单时，`agy_allowed_next` 为 `true`。实际订阅额度以服务商显示为准。
 
+### `conflux wait` · 从原生客户端等待 Orca 派单
+
+Orca 会话派单时传 `--from "$ORCA_SESSION"`，通过原生 `worker_done` 唤醒协调者。独立 CLI 或桌面聊天等原生客户端派单时省略 `--from`，从 JSON 回执取 `dispatchId`，在后台等候：
+
+```sh
+conflux wait --dispatch "$DISPATCH" --json &
+```
+
+原生客户端的派单 spec 须要求 worker 遇阻时带原因发送 `worker_done`，禁止调用 `ask`。`wait` 只读查询派单和邮箱，发现已有待答问题时返回 `3`。移交控制权前先执行 `worker-release`，如交接时仍未释放，在 handoff 的 `Next` 写明归属和释放责任。
+
 ### `conflux handoff` · 发布并核验交接单
 
 里程碑验收后或准备切换会话时，先写好交接单，再发布到已存在的目录。源文件须为 UTF-8 编码的六行 Markdown，每行有非空内容并以换行符（LF）结尾，最后一行也需要 LF。
@@ -181,7 +191,7 @@ conflux handoff verify --dir handoffs --file handoff.md
 | `publish` | `0` 新建，`10` 同名同内容，`11` 同名但内容冲突，`2` 输入无效或缺少所需文件、目录。 |
 | `verify` | `0` 内容匹配，`11` 内容冲突，`2` 输入无效或缺少所需文件、目录。 |
 
-`conflux --help` 的顶层列表只显示 `dispatch`，因为入口单独分流 `usage`、`handoff` 和 `evolve`。完整帮助请分别运行 `conflux dispatch --help`、`conflux usage --help`、`conflux handoff --help` 和 `conflux evolve --help`。参数和错误处理见 [CLI 契约](docs/cli-contract.md)。
+`conflux --help` 的顶层列表只显示 `dispatch`，因为入口单独分流 `usage`、`wait`、`handoff` 和 `evolve`。完整帮助请分别运行 `conflux dispatch --help`、`conflux usage --help`、`conflux wait --help`、`conflux handoff --help` 和 `conflux evolve --help`。参数和错误处理见 [CLI 契约](docs/cli-contract.md)。
 
 ### conflux evolve
 

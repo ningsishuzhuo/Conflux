@@ -40,6 +40,26 @@ python3 conflux.py usage --ledger <path> [--codex-jsonl <path> ...] [--agy-brain
 - 直接调用 Python 入口且省略参数时省略 `agy_coordinator`。Unix 与 Windows 安装入口在无显式参数时尝试 `CONFLUX_AGY_BRAIN_DIR`，未设置或为空时尝试用户目录下的 `.gemini/antigravity-cli/brain`，仅目录存在时自动启用。
 - 提供 Codex 会话 JSONL 时增加 `codex_tokens` 数组。同一路径只统计一次，每项含 `path` 和 `status`，成功时含 `total_tokens`。累计值使用窗口起点或之前的最后一条累计记录作基线，单独出现的 `last_token_usage` 按时间戳和总量去重。文件内最早事件晚于窗口起点时按基线 0 计算。若窗口起点或之前有事件、但没有 token_count 记录，窗口内的 token_count 返回 `missing_baseline`。缺基线或累计量回退时分别返回 `missing_baseline`、`counter_reset`。
 
+## wait
+
+```sh
+conflux wait --dispatch <dispatch_id> [--run <run_id>] [--environment local] [--interval 5] [--timeout 1800] [--json]
+```
+
+`--dispatch` 取派单回执的 `dispatchId`。默认从 `worker-show` 查询 Run，提供 `--run` 时校验归属。`--interval` 和 `--timeout` 以秒计，接受有限正数。总时限包括 Orca 查询时间。
+
+仅执行只读的 `orca orchestration worker-show --full --json` 和 `inbox --full --json`。按 Run 查询邮箱以同时看到提问和发往 worker 的回复。不会回复、确认已读、停止或释放 worker，也不会更新账本。
+
+| 退出码 | 含义 |
+|---|---|
+| `0` | 没有待答问题，派单已成功完成，且 liveness 允许退出。 |
+| `2` | 参数无效、Run 与派单不匹配或找不到 Orca CLI。 |
+| `3` | 有关联的待答问题，即使派单已显示完成。 |
+| `4` | 明确失败或停止，或连续三轮出现查询异常或 `unverifiable` / `lost`。 |
+| `124` | 达到总时限。 |
+
+默认输出一条状态摘要。`--json` 输出一个对象，包含 `dispatchId` 和 `status`，待答时另含 `messageId` 和 `subject`（Orca 未提供的字段为 `null`），有诊断时另含 `detail`。参数解析错误由 CLI 输出到 stderr。
+
 ## handoff（切片 3）
 
 `python3 conflux.py handoff publish|verify --dir <dir> --file <path>` 使用 UTF-8 六行 Markdown，字段固定如下。每个字段值为单行非空文本，行以 LF 结尾。`--file -` 从标准输入读取。

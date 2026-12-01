@@ -9,6 +9,7 @@ import sys
 from conflux_evolve import evolve
 from conflux_handoff import exclusive_lock, handoff
 from conflux_usage import DATA_ERRORS, ledger_rows, usage, user_path, utc, window
+from conflux_wait import wait
 
 
 ROUTE_KEY = ("agent", "profile", "model")
@@ -79,6 +80,8 @@ def main(argv):
         return handoff(argv[1:])
     if argv[:1] == ["evolve"]:
         return evolve(argv[1:])
+    if argv[:1] == ["wait"]:
+        return wait(argv[1:])
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("command", choices=("dispatch",))
     parser.add_argument("--policy", required=not (windows_wrapper and argv[:1] == ["dispatch"]), type=Path)
