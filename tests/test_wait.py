@@ -117,6 +117,23 @@ class WaitTests(unittest.TestCase):
                 code, result, _ = self.poll([snapshot() | evidence, {"messages": []}])
                 self.assertEqual((code, result["status"]), (3, "pending_ask"))
 
+    def test_unidentified_wait_survives_answered_attention(self):
+        attention = {"requiresAction": True, "categories": ["pending_question"],
+                     "messageId": "msg_old", "subject": "Old question"}
+        inbox = {"messages": [{"id": "msg_reply", "type": "reply",
+                               "replyToMessageId": "msg_old"}]}
+        for evidence in ({"waitingOnHuman": True}, {"observation": {"agentWait": True}}):
+            with self.subTest(evidence=evidence):
+                code, result, _ = self.poll([snapshot(attention=attention) | evidence, inbox])
+                self.assertEqual((code, result["status"]), (3, "pending_ask"))
+                self.assertIsNone(result["messageId"])
+                self.assertIsNone(result["subject"])
+
+    def test_wait_with_its_own_answered_id_is_ignored(self):
+        shown = snapshot() | {"observation": {"agentWait": {"messageId": "msg_4"}}}
+        inbox = {"messages": [{"id": "msg_5", "type": "reply", "replyToMessageId": "msg_4"}]}
+        self.assertEqual(self.poll([shown, inbox])[0], 0)
+
     def test_cli_succeeds_for_completed_live_worker(self):
         worker = shlex.quote(json.dumps({"result": snapshot(verdict="live")}))
         inbox = shlex.quote(json.dumps({"result": {"messages": []}}))

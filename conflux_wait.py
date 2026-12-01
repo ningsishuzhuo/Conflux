@@ -85,9 +85,9 @@ def pending_question(shown, messages):
             if not signal:
                 continue
             evidence = signal if isinstance(signal, dict) else {}
-            message_id = evidence.get("messageId") or attention.get("messageId")
+            message_id = evidence.get("messageId")
             if message_id not in answered:
-                return dict(messageId=message_id, subject=evidence.get("subject") or attention.get("subject"))
+                return dict(messageId=message_id, subject=evidence.get("subject"))
     if attention and attention.get("messageId") not in answered:
         return dict(messageId=attention.get("messageId"), subject=attention.get("subject"))
     return None
