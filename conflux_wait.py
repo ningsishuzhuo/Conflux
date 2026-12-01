@@ -45,6 +45,10 @@ def message_payload(message):
     return payload if isinstance(payload, dict) else {}
 
 
+def question_id(value):
+    return (value.strip() or None) if isinstance(value, str) else None
+
+
 def answered_questions(messages):
     answered = set()
     for message in messages:
@@ -52,12 +56,14 @@ def answered_questions(messages):
             payload = message_payload(message)
             for key in ("replyTo", "replyToMessageId", "messageId", "inReplyTo"):
                 target = message.get(key) if key != "messageId" else None
-                target = target or payload.get(key)
-                if isinstance(target, str):
+                target = question_id(target) or question_id(payload.get(key))
+                if target is not None:
                     answered.add(target)
         elif message["type"] in QUESTION_TYPES:
             if message.get("answered") or message_payload(message).get("answered"):
-                answered.add(message["id"])
+                target = question_id(message["id"])
+                if target is not None:
+                    answered.add(target)
     return answered
 
 
@@ -66,7 +72,7 @@ def pending_question(shown, messages):
     dispatch = shown["dispatch"]
     worker_handles = (dispatch.get("assigneeHandle"), shown["worker"].get("agentTerminalHandle"))
     for message in messages:
-        if message["type"] not in QUESTION_TYPES or message["id"] in answered:
+        if message["type"] not in QUESTION_TYPES or question_id(message["id"]) in answered:
             continue
         owner = (message.get("dispatchId") or message.get("dispatch_id")
                  or message_payload(message).get("dispatchId"))
@@ -85,11 +91,12 @@ def pending_question(shown, messages):
             if not signal:
                 continue
             evidence = signal if isinstance(signal, dict) else {}
-            message_id = evidence.get("messageId")
+            message_id = question_id(evidence.get("messageId"))
             if message_id not in answered:
                 return dict(messageId=message_id, subject=evidence.get("subject"))
-    if attention and attention.get("messageId") not in answered:
-        return dict(messageId=attention.get("messageId"), subject=attention.get("subject"))
+    message_id = question_id(attention.get("messageId"))
+    if attention and message_id not in answered:
+        return dict(messageId=message_id, subject=attention.get("subject"))
     return None
 
 

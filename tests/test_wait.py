@@ -129,6 +129,20 @@ class WaitTests(unittest.TestCase):
                 self.assertIsNone(result["messageId"])
                 self.assertIsNone(result["subject"])
 
+    def test_blank_reply_ids_do_not_clear_wait_signals(self):
+        for message_id in ("", "   "):
+            evidence = {"messageId": message_id}
+            attention = evidence | {"requiresAction": True, "categories": ["pending_question"]}
+            inbox = {"messages": [{"id": "msg_reply", "type": "reply",
+                                   "payload": {"replyToMessageId": message_id}}]}
+            for shown in (snapshot(attention=attention),
+                          snapshot() | {"waitingOnHuman": evidence},
+                          snapshot() | {"observation": {"agentWait": evidence}}):
+                with self.subTest(message_id=message_id, shown=shown):
+                    code, result, _ = self.poll([shown, inbox])
+                    self.assertEqual((code, result["status"]), (3, "pending_ask"))
+                    self.assertIsNone(result["messageId"])
+
     def test_wait_with_its_own_answered_id_is_ignored(self):
         shown = snapshot() | {"observation": {"agentWait": {"messageId": "msg_4"}}}
         inbox = {"messages": [{"id": "msg_5", "type": "reply", "replyToMessageId": "msg_4"}]}
