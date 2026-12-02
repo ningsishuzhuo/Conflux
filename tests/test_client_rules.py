@@ -55,6 +55,39 @@ class ClientRulesTests(unittest.TestCase):
         self.assertRegex(content, r"(?m)^6\. .*收尾和发布 handoff 前核对"
                                   r"独立语义审查已按冻结契约完成或已记录不安排原因")
 
+    def test_semantic_review_tiers_match_readme(self):
+        checklist = ".agents/skills/autonomy/references/review-checklists.md"
+        common = (
+            "默认", "独立新上下文 Codex", "多退出路径", "异步竞态",
+            "外部输入", "JSON `null`", "类型边界", "跨 2 处及以上",
+            "文档与代码", "不可逆外部写", "权限/安全边界", "付费闸门",
+            "核心规则大改", "免再请示",
+        )
+        fuse_conditions = (
+            "触及红线", "同一指纹连续 2 次未消", "已修指纹复现",
+            "旧指纹连续 2 轮未净减少", "用尽总返工预算仍未通过",
+        )
+        edge_cases = (ROOT / checklist).with_name("edge-cases.md").read_text()
+        self.assertRegex(edge_cases, r"立即 `gate-create`[^\n]*"
+                         + r"[^\n]*".join(fuse_conditions))
+        for name in (checklist, "README.md"):
+            with self.subTest(name=name):
+                content = (ROOT / name).read_text(encoding="utf-8")
+                for term in common:
+                    self.assertIn(term, content)
+                self.assertRegex(content, r"先判熔断[^\n]*立即 `gate-create` 停机"
+                                 r"[^\n]*不自动升级派单[^\n]*"
+                                 + r"[^\n]*".join(fuse_conditions)
+                                 + r"[^\n]*未触发熔断时[^\n]*(?:\n- )?未触发熔断时，仅当 `conflux usage`")
+                self.assertRegex(content, r"Codex 审改 2 轮未触发熔断但仍有残余硬伤"
+                                 r"[^\n]*自动升级只读 AGY")
+                self.assertRegex(content, r"仅当 `conflux usage`.*`agy_allowed_next: true`"
+                                           r".*且.*自动升级只读 AGY.*仅用 `read_file`")
+                self.assertRegex(content, r"`agy_allowed_next: false`.*回退.*独立新上下文 Codex"
+                                           r".*记录回退原因")
+        self.assertLessEqual(len((ROOT / checklist).read_text().splitlines()), 50)
+        self.assertIn(f"[审查清单]({checklist})", (ROOT / "README.md").read_text())
+
     def test_global_boundaries_have_one_source(self):
         content = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
         for term in ("不分冻结前后", "联网检索", "读 ≥4 业务文件", "跑业务命令", "首步一律派 DSH"):

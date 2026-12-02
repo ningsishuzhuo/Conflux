@@ -50,9 +50,9 @@ conflux wait --dispatch <dispatch_id> [--run <run_id>] [--environment local] [--
 
 每轮执行只读的 `orca orchestration worker-show --full --json` 和 `inbox --full --json`。按 Run 查询邮箱以同时看到提问和发往 worker 的回复。不会回复、确认已读、停止或释放 worker，也不会更新账本。
 
-待答问题优先返回 3。随后检查 `worker-show` 的失败终态。若 `failureCount >= 1` 且出现 `lastFailure`、`lastError` 或 `stage: process_exited`，或 `attention.categories` 含 `failure` 或 `interruption`（忽略大小写），立即返回 4。
+待答问题优先返回 3。随后检查 `worker-show` 的失败终态。对于未结算派单，若 `failureCount >= 1` 且出现 `lastFailure`、`lastError` 或 `stage: process_exited`，或 `attention.categories` 含 `failure` 或 `interruption`（忽略大小写），立即返回 4。
 
-显式标记为 structured 的未结算 worker 在剩余时限内执行只读的 `worker-read --source transcript --limit 10 --json`。若记录的 `is_error` 为 true 且 `terminal_reason` 为 `api_error` 或整数 `api_error_status` ≥ 400，立即返回 4，`detail` 为 `api_error:<状态码>`（缺省为 `unknown`）。探测失败、响应无法解析或超时时继续按原总时限处理。
+显式标记为 structured 的未结算 worker 在剩余时限内执行只读的 `worker-read --source transcript --limit 10 --json`。若记录的 `is_error` 为 true 且 `terminal_reason` 为 `api_error` 或整数 `api_error_status` ≥ 400，立即返回 4，`detail` 为 `api_error:<状态码>`（状态码缺省或非整数时为 `unknown`）。探测失败、响应无法解析或超时时继续按原总时限处理。
 
 | 退出码 | 含义 |
 |---|---|

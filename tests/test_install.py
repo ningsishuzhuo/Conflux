@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -111,7 +112,10 @@ class InstallTests(unittest.TestCase):
     def test_python_version_gate_and_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
             shim = Path(directory)
-            (shim / "dirname").symlink_to("/usr/bin/dirname")
+            dirname = shutil.which("dirname")
+            if dirname is None:
+                self.fail("dirname is required to test the installer")
+            (shim / "dirname").symlink_to(dirname)
             old_python = shim / "python3"
             old_python.write_text("#!/bin/sh\nexit 1\n")
             old_python.chmod(0o755)
@@ -119,13 +123,19 @@ class InstallTests(unittest.TestCase):
                 result = self.run_install("--dry-run")
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stderr, "需要 Python 3.10 或更新版本。\n")
-                (shim / "python3.12").symlink_to(sys.executable)
-                for bare_present in (True, False):
-                    with self.subTest(bare_present=bare_present):
-                        if not bare_present:
-                            old_python.unlink()
-                        result = self.run_install("--dry-run")
-                        self.assertEqual(result.returncode, 0, result.stderr)
+                for candidate in ("python3.12", "python3.14"):
+                    fallback = shim / candidate
+                    fallback.symlink_to(sys.executable)
+                    for bare_present in (True, False):
+                        with self.subTest(candidate=candidate, bare_present=bare_present):
+                            if bare_present:
+                                old_python.write_text("#!/bin/sh\nexit 1\n")
+                                old_python.chmod(0o755)
+                            else:
+                                old_python.unlink()
+                            result = self.run_install("--dry-run")
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                    fallback.unlink()
 
     def test_check_on_empty_home_writes_nothing(self):
         self.assertNotEqual(self.run_install("--check").returncode, 0)

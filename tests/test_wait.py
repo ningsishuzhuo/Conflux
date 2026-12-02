@@ -281,6 +281,53 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout),
                          {"dispatchId": "ctx_target", "status": "succeeded"})
 
+    def test_cli_normalizes_api_error_status(self):
+        shown = snapshot("dispatched", "live", "in_progress")
+        shown["worker"]["startOptions"] = {"mode": {"mode": "structured"}}
+        worker = shlex.quote(json.dumps({"result": shown}))
+        inbox = shlex.quote(json.dumps({"result": {"messages": []}}))
+        with TemporaryDirectory() as directory:
+            orca = Path(directory) / "orca"
+            orca.write_text(
+                "#!/bin/sh\ncase \"$2\" in\n"
+                f"worker-show) printf '%s\\n' {worker} ;;\n"
+                f"inbox) printf '%s\\n' {inbox} ;;\n"
+                "worker-read) printf '%s\\n' \"$WAIT_TEST_TRANSCRIPT\" ;;\n"
+                "*) exit 1 ;;\nesac\n",
+                encoding="utf-8",
+            )
+            orca.chmod(0o755)
+            env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"])
+            cases = [(value, detail, [], []) for value, detail in (
+                ("", "unknown"), (True, "unknown"), (False, "unknown"),
+                ("400", "unknown"), (400, "400"),
+            )]
+            cases.extend([
+                (400, "400", [{"providerFrame": "invalid"}], []),
+                (None, "unknown", [{"providerFrame": {"payload": [1]}}], []),
+                (400, "400", [{"providerFrame": {"payload": {"head": "{invalid"}}}], []),
+                (400, "400", [], [{"blocks": 123}]),
+            ])
+            for value, detail, bad_blocks, bad_messages in cases:
+                with self.subTest(value=value, bad_blocks=bad_blocks, bad_messages=bad_messages):
+                    head = {"is_error": True, "terminal_reason": "api_error",
+                            "api_error_status": value}
+                    block = {"providerFrame": {"payload": {"head": head}}}
+                    messages = [*bad_messages, {"blocks": [*bad_blocks, block]}]
+                    env["WAIT_TEST_TRANSCRIPT"] = json.dumps(
+                        {"result": {"transcript": {"messages": messages}}}
+                    )
+                    result = subprocess.run(
+                        [ROOT / "bin/conflux", "wait", "--dispatch", "ctx_target",
+                         "--timeout", "2", "--json"],
+                        env=env, capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 4, result.stderr or result.stdout)
+                    self.assertEqual(json.loads(result.stdout), {
+                        "dispatchId": "ctx_target", "status": "failed",
+                        "detail": f"api_error:{detail}",
+                    })
+
     def test_cli_rejects_bad_arguments(self):
         for arguments in ([], ["--dispatch", "id", "--interval", "nan"],
                           ["--dispatch", "id", "--timeout", "0"]):

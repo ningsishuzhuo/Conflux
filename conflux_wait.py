@@ -8,8 +8,7 @@ import time
 FAILURES = {"failed", "stopped", "cancelled", "canceled", "abandoned"}
 STABLE_LIVENESS = {"live", "exited"}
 QUESTION_TYPES = {"question", "ask"}
-QUESTION_ATTENTION = {"question", "ask", "pending_question", "pending_ask",
-                      "awaiting_reply", "awaiting_answer", "waiting_for_reply"}
+QUESTION_ATTENTION = QUESTION_TYPES | {"pending_question", "pending_ask", "awaiting_reply", "awaiting_answer", "waiting_for_reply"}
 
 
 def positive_seconds(value):
@@ -29,11 +28,9 @@ def query(environment, operation, selector, deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError("wait deadline reached")
-    completed = subprocess.run(
-        ["orca", "orchestration", operation, "--environment", environment,
-         *selector, *(() if operation == "worker-read" else ("--full",)), "--json"],
-        capture_output=True, text=True, timeout=remaining,
-    )
+    flags = () if operation == "worker-read" else ("--full",)
+    command = ["orca", "orchestration", operation, "--environment", environment, *selector, *flags, "--json"]
+    completed = subprocess.run(command, capture_output=True, text=True, timeout=remaining)
     if completed.returncode:
         raise ValueError(completed.stderr.strip() or f"{operation} exited {completed.returncode}")
     return json.loads(completed.stdout)["result"]
@@ -71,8 +68,7 @@ def pending_question(shown, messages):
     for message in messages:
         if message["type"] not in QUESTION_TYPES or question_id(message["id"]) in answered:
             continue
-        owner = (message.get("dispatchId") or message.get("dispatch_id")
-                 or message_payload(message).get("dispatchId"))
+        owner = message.get("dispatchId") or message.get("dispatch_id") or message_payload(message).get("dispatchId")
         recipient = message.get("to_handle")
         if owner == dispatch["id"] and not (recipient and recipient in worker_handles):
             return dict(messageId=message["id"], subject=message.get("subject"))
@@ -94,8 +90,13 @@ def transcript_failure(environment, selector, deadline):
     try:
         result = query(environment, "worker-read", (*selector, "--source", "transcript", "--limit", "10"), deadline)
         for message in (item for item in result["transcript"]["messages"] if isinstance(item, dict)):
-            for block in (item for item in message.get("blocks") or () if isinstance(item, dict)):
-                head = ((block.get("providerFrame") or {}).get("payload") or {}).get("head")
+            blocks = message.get("blocks")
+            for block in blocks if isinstance(blocks, (list, tuple)) else ():
+                if not isinstance(block, dict) or not isinstance(frame := block.get("providerFrame"), dict):
+                    continue
+                if not isinstance(payload := frame.get("payload"), dict):
+                    continue
+                head = payload.get("head")
                 try:
                     head = json.loads(head) if isinstance(head, str) else head
                 except ValueError:
@@ -104,7 +105,7 @@ def transcript_failure(environment, selector, deadline):
                     continue
                 status = head.get("api_error_status")
                 if head.get("terminal_reason") == "api_error" or (type(status) is int and status >= 400):
-                    return "api_error:unknown" if status is None else f"api_error:{status}"
+                    return f"api_error:{status}" if type(status) is int else "api_error:unknown"
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError):
         return None
 
@@ -150,8 +151,7 @@ def wait(argv):
             if (not settled and type(fc) is int and fc >= 1
                     and (worker.get("stage") == "process_exited" or worker.get("lastError") or dispatch.get("lastFailure"))):
                 return finish(4, "failed", detail="worker-show reported a failure")
-            options = worker.get("startOptions")
-            mode = options.get("mode") if isinstance(options, dict) else None
+            mode = options.get("mode") if isinstance(options := worker.get("startOptions"), dict) else None
             if not settled and isinstance(mode, dict) and mode.get("mode") == "structured" and (failure := transcript_failure(args.environment, selector, deadline)):
                 return finish(4, "failed", detail=failure)
             verdict = projection["liveness"]["verdict"]
