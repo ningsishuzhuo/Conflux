@@ -67,7 +67,7 @@ class ClientRulesTests(unittest.TestCase):
             "触及红线", "同一指纹连续 2 次未消", "已修指纹复现",
             "旧指纹连续 2 轮未净减少", "用尽总返工预算仍未通过",
         )
-        edge_cases = (ROOT / checklist).with_name("edge-cases.md").read_text()
+        edge_cases = (ROOT / checklist).with_name("edge-cases.md").read_text(encoding="utf-8")
         self.assertRegex(edge_cases, r"立即 `gate-create`[^\n]*"
                          + r"[^\n]*".join(fuse_conditions))
         for name in (checklist, "README.md"):
@@ -85,8 +85,8 @@ class ClientRulesTests(unittest.TestCase):
                                            r".*且.*自动升级只读 AGY.*仅用 `read_file`")
                 self.assertRegex(content, r"`agy_allowed_next: false`.*回退.*独立新上下文 Codex"
                                            r".*记录回退原因")
-        self.assertLessEqual(len((ROOT / checklist).read_text().splitlines()), 50)
-        self.assertIn(f"[审查清单]({checklist})", (ROOT / "README.md").read_text())
+        self.assertLessEqual(len((ROOT / checklist).read_text(encoding="utf-8").splitlines()), 50)
+        self.assertIn(f"[审查清单]({checklist})", (ROOT / "README.md").read_text(encoding="utf-8"))
 
     def test_global_boundaries_have_one_source(self):
         content = (ROOT / "AGENTS.md").read_text(encoding="utf-8")

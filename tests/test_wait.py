@@ -12,6 +12,7 @@ import conflux_wait
 
 orca_query = conflux_wait.query
 ROOT = Path(__file__).resolve().parents[1]
+CLI = ROOT / "bin" / ("conflux.cmd" if os.name == "nt" else "conflux")
 
 
 def snapshot(status="completed", verdict="exited", outcome="succeeded", **projection):
@@ -258,6 +259,7 @@ class WaitTests(unittest.TestCase):
         inbox = {"messages": [{"id": "msg_5", "type": "reply", "replyToMessageId": "msg_4"}]}
         self.assertEqual(self.poll([shown, inbox])[0], 0)
 
+    @unittest.skipIf(os.name == "nt", "Fake orca requires a POSIX shell")
     def test_cli_succeeds_for_completed_live_worker(self):
         worker = shlex.quote(json.dumps({"result": snapshot(verdict="live")}))
         inbox = shlex.quote(json.dumps({"result": {"messages": []}}))
@@ -273,7 +275,7 @@ class WaitTests(unittest.TestCase):
             orca.chmod(0o755)
             env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"])
             result = subprocess.run(
-                [ROOT / "bin/conflux", "wait", "--dispatch", "ctx_target",
+                [CLI, "wait", "--dispatch", "ctx_target",
                  "--timeout", "2", "--json"],
                 env=env, capture_output=True, text=True,
             )
@@ -281,6 +283,7 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout),
                          {"dispatchId": "ctx_target", "status": "succeeded"})
 
+    @unittest.skipIf(os.name == "nt", "Fake orca requires a POSIX shell")
     def test_cli_normalizes_api_error_status(self):
         shown = snapshot("dispatched", "live", "in_progress")
         shown["worker"]["startOptions"] = {"mode": {"mode": "structured"}}
@@ -318,7 +321,7 @@ class WaitTests(unittest.TestCase):
                         {"result": {"transcript": {"messages": messages}}}
                     )
                     result = subprocess.run(
-                        [ROOT / "bin/conflux", "wait", "--dispatch", "ctx_target",
+                        [CLI, "wait", "--dispatch", "ctx_target",
                          "--timeout", "2", "--json"],
                         env=env, capture_output=True, text=True,
                     )
@@ -332,7 +335,7 @@ class WaitTests(unittest.TestCase):
         for arguments in ([], ["--dispatch", "id", "--interval", "nan"],
                           ["--dispatch", "id", "--timeout", "0"]):
             with self.subTest(arguments=arguments):
-                result = subprocess.run([ROOT / "bin/conflux", "wait", *arguments],
+                result = subprocess.run([CLI, "wait", *arguments],
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("usage: conflux wait", result.stderr)
