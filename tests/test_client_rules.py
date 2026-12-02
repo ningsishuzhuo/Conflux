@@ -95,7 +95,7 @@ class ClientRulesTests(unittest.TestCase):
                 "外部工具未覆盖报错", "外部写未决项", "冻结契约内已拍板的收尾动作",
             ),
             SKILL: (
-                '--from "$ORCA_SESSION"', "非空", "聊天会话省略", "--spec-file",
+                "Orca 托管会话或终端内省略", "--spec-file",
                 "会话 scratch 或临时目录", "禁写入未冻结的业务仓库", "阶段、权限边界",
                 "# <Title>", "ID: <id>", "Run: <run>", "Task: <task>",
                 "Dispatch: <dispatch>", "Next: <next>",
@@ -113,3 +113,20 @@ class ClientRulesTests(unittest.TestCase):
                 with self.subTest(name=name, term=term):
                     self.assertIn(term, content)
         self.assertNotIn("/compact", content)
+
+    def test_native_clients_use_a_dedicated_anchor(self):
+        for name in (SKILL, ".agents/skills/autonomy/SKILL.md", "README.md"):
+            with self.subTest(name=name):
+                content = (ROOT / name).read_text(encoding="utf-8")
+                self.assertIn("显式传专用 `--from <handle>`", content)
+                self.assertIn("conflux wait", content)
+                self.assertRegex(content, r"收尾[^。\n]*worker-release[^。\n]*再[^。\n]*orca terminal close")
+                if name in (SKILL, "README.md"):
+                    worktree = '"path:<dir>"' if name == "README.md" else "path:<dir>"
+                    self.assertIn(f'orca terminal create --worktree {worktree} --title "conflux-coord" '
+                                  '--environment local --json', content)
+                    self.assertIn("result.terminal.handle", content)
+                    self.assertIn("orca terminal close --terminal <handle> --environment local --json", content)
+                    self.assertIn("异常中断时按 `conflux-coord` 标题", content)
+                self.assertNotRegex(content, r"\$\{?ORCA_(?:SESSION|TERMINAL_HANDLE)\b")
+                self.assertNotRegex(content, r"原生(?:外部)?客户端(?:(?!\n\s*\n)[\s\S])*?省略\s*`?--from\b")

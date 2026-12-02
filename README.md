@@ -134,7 +134,7 @@ conflux dispatch --agent codex --profile default --model default --cwd . -- \
 - `--model` 必填，和 `--agent`、`--profile` 一起精确匹配策略。匹配到 `model: default` 时，Conflux 省略传给 Orca 的 `--model`，由客户端选用默认模型。
 - 付费路由须传 `--authorize-paid <reason>`，理由不能为空白。AGY 派单还要求账本并接受配比检查。
 - `--cwd` 必须是已有目录，它设定 Orca 子进程的工作目录。工作区由 `--worktree` 等 Orca 参数指定。分隔符 `--` 后禁止出现 `--agent`、`--model`、`--profile`、`--cwd`，包括等号写法。准入检查不通过时返回退出码 2，不调用 Orca。
-- 从 Orca 终端派单且 `$ORCA_SESSION` 非空时，在分隔符之后加上 `--from "$ORCA_SESSION"`。聊天会话省略该参数。
+- Orca 托管会话或终端内省略 `--from`，由 Orca 自动识别调用方，靠原生 `worker_done` 唤醒。原生外部客户端必须在分隔符之后显式传专用 `--from <handle>`。
 - 启用账本时用 `--json` 取得回执。仅当 Orca 退出码为 0 且回执包含有效 `dispatchId` 时才记账，同一个 ID 在全账本只记一次。
 
 ### `conflux usage` · 查看窗口内用量
@@ -158,11 +158,21 @@ conflux usage
 
 ### `conflux wait` · 从原生客户端等待 Orca 派单
 
-Orca 会话派单时传 `--from "$ORCA_SESSION"`，通过原生 `worker_done` 唤醒协调者。独立 CLI 或桌面聊天等原生客户端派单时省略 `--from`，从 JSON 回执取 `dispatchId`，在后台等候：
+原生外部客户端在本机按以下步骤派单和清理：
 
-```sh
-conflux wait --dispatch "$DISPATCH" --json &
-```
+1. 创建专用锚点终端，记录 JSON 回执的 `result.terminal.handle`。将 `<dir>` 替换为目标工作区路径。
+
+   ```sh
+   orca terminal create --worktree "path:<dir>" --title "conflux-coord" --environment local --json
+   ```
+
+2. 派单时在分隔符之后显式传专用 `--from <handle>`，并使用 `--worktree "path:<dir>" --environment local --json`。把派单回执的 `dispatchId` 存为 `DISPATCH`，在后台等待。
+
+   ```sh
+   conflux wait --dispatch "$DISPATCH" --environment local --json &
+   ```
+
+3. 收尾先对每个已结算的 Dispatch 执行 `orca orchestration worker-release --dispatch "$DISPATCH" --environment local --json`，再执行 `orca terminal close --terminal <handle> --environment local --json`。异常中断时按 `conflux-coord` 标题找到本次专用锚点，核对对应派单后按同一顺序手动清理。
 
 原生客户端的派单 spec 须要求 worker 遇阻时带原因发送 `worker_done`，禁止调用 `ask`。`wait` 只读查询派单和邮箱，发现已有待答问题时返回 `3`。移交控制权前先执行 `worker-release`，如交接时仍未释放，在 handoff 的 `Next` 写明归属和释放责任。
 

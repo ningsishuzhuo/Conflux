@@ -12,7 +12,7 @@ description: "按契约推进代码、文案、PPT 或科研协作时按需加�
    - 遇 409/429/502 重试、Claude gate、打回收口细则、冻结确认与结案格式、冻结期进化记录、handoff/release 异常、外部工具未覆盖报错或外部写未决项时，必读 `references/edge-cases.md` 对应段。
    - 读取成功后才继续。冷层缺失、不可读或找不到对应段落时，停止相关动作并报告。
 3. 实施单要求交付前自检与实测。验收包括 DSH 客观初筛与冻结契约约定的独立语义审查，使用同一产物快照和冻结验收标准。审写分离，DSH 初筛不可替代独立语义审查。按实测输出与本次 Task/Dispatch ID 对应的 `worker_done` 验收，缺证据标未验证。
-4. Orca 会话靠原生 `worker_done` 唤醒，禁止 schedule 定时检查和阻塞轮询。仅在用户唤回或恢复会话时做一次 `inbox` + `worker-list` 对账并按 `dispatchId` / `messageId` 去重；`mode: terminal` 的 TUI worker 可按冷层做 1 次首启核验。原生客户端省略 `--from`，按派单回执后台挂 `conflux wait`；spec 禁 `ask`，遇阻带原因发 `worker_done`。
+4. Orca 托管会话或终端内省略 `--from`，由 Orca 自动识别调用方，靠原生 `worker_done` 唤醒。禁止 schedule 定时检查和阻塞轮询。仅在用户唤回或恢复会话时做一次 `inbox` + `worker-list` 对账并按 `dispatchId` / `messageId` 去重；`mode: terminal` 的 TUI worker 可按冷层做 1 次首启核验。原生外部客户端按 dispatch Skill 创建专用锚点，派单显式传专用 `--from <handle>`，取派单回执的 `dispatchId` 后在后台运行 `conflux wait`，收尾先 `worker-release` 再 `orca terminal close`。派单 spec 禁 `ask`，遇阻带原因发 `worker_done`。
 5. 纯机械问题交 DSH 清理。逻辑硬伤默认最多 3 次返工，原 Codex 最多 2 次，仍有残余且收敛时换全新独立上下文 Codex 兜底 1 次并携带最小状态。冻结契约可显式覆盖预算。收敛与 5 条 `gate-create` 熔断条件见 `references/edge-cases.md`。
 6. 通过后仅执行冻结契约内已拍板的收尾动作，收尾和发布 handoff 前核对独立语义审查已按冻结契约完成或已记录不安排原因。发布 handoff 移交控制权前先执行 `worker-release`；未释放须在 `Next` 写明当前归属及释放责任。按冷层办理交接并报告实测证据。
 7. 冻结执行期遇 gate 停机或进入第 3 次返工（切换全新 Codex 兜底），按冷层记录进化事件；规则或 Skill 的改写须另行人工冻结。
