@@ -1,10 +1,7 @@
-import argparse
+import argparse, json, os, sys
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-import json
-import os
 from pathlib import Path
-import sys
 
 
 DATA_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError)
@@ -54,12 +51,9 @@ def codex_tokens(path, now):
     has_baseline = bool(events and events[0][0] > start)
     previous = 0 if has_baseline else None
     for stamp, event in events:
-        if event.get("type") != "token_count":
+        if event.get("type") != "token_count" or stamp > now:
             continue
-        if stamp > now:
-            continue
-        info = event.get("info")
-        info = event if info is None else info
+        info = event if event.get("info") is None else event["info"]
         total, delta = (({} if usage is None else usage).get("total_tokens")
                          for usage in map(info.get, ("total_token_usage", "last_token_usage")))
         if stamp <= start:
@@ -91,6 +85,7 @@ def agy_coordinator(brain_dirs, now, prune_old):
     fields = ("input_tokens", "cache_read_tokens", "output_tokens")
     result = dict.fromkeys(("sessions", "turns", *fields, "total_tokens",
                             "max_turn_context_tokens"), 0)
+    latest_by_session = {}
     paths = (path for directory in dict.fromkeys(p.resolve() for p in brain_dirs)
              for path in directory.glob("*/.system_generated/logs/transcript.jsonl"))
     for path in paths:
@@ -105,19 +100,16 @@ def agy_coordinator(brain_dirs, now, prune_old):
             for line in source:
                 try:
                     row = json.loads(line)
-                    if row.get("type") != "PLANNER_RESPONSE":
-                        continue
                     created_at = row.get("created_at")
-                    if not isinstance(created_at, str):
+                    if row.get("type") != "PLANNER_RESPONSE" or not isinstance(created_at, str):
                         continue
                     stamp = utc(created_at)
                 except (ValueError, AttributeError, OverflowError):
                     continue
                 if not start < stamp <= now:
                     continue
-                tokens = [row.get(field, 0) for field in fields]
                 tokens = [value if type(value) is int and value >= 0 else 0
-                          for value in tokens]
+                          for value in map(row.get, fields)]
                 result["turns"] += 1
                 for field, value in zip(fields, tokens):
                     result[field] += value
@@ -127,6 +119,11 @@ def agy_coordinator(brain_dirs, now, prune_old):
         if latest is not None:
             result["sessions"] += 1
             result["max_turn_context_tokens"] = max(result["max_turn_context_tokens"], context)
+            session = path.parents[2].name
+            if session not in latest_by_session or latest >= latest_by_session[session][0]:
+                latest_by_session[session] = (latest, context)
+    result["session_contexts"] = {session: context for session, (_, context) in latest_by_session.items()}
+    result["non_cache_tokens"] = result["input_tokens"] + result["output_tokens"]
     result["total_tokens"] = sum(result[field] for field in fields)
     return result
 
@@ -137,7 +134,10 @@ def usage(argv, ledger=None, windows_wrapper=False):
     parser.add_argument("--codex-jsonl", action="append", type=Path, default=[])
     parser.add_argument("--agy-brain-dir", action="append", type=Path, default=[])
     parser.add_argument("--now")
+    parser.add_argument("--session")
     args = parser.parse_args(argv)
+    if args.session is not None and not args.session.strip():
+        parser.error("--session must not be blank")
     try:
         now = utc(args.now)
         result = window(args.ledger, now)
@@ -150,7 +150,11 @@ def usage(argv, ledger=None, windows_wrapper=False):
             brain_dirs = [path for path in candidates if path.is_dir()]
         if brain_dirs:
             agy = result["agy_coordinator"] = agy_coordinator(brain_dirs, now, args.now is None)
-            if agy["max_turn_context_tokens"] >= 80000:
+            context = agy["max_turn_context_tokens"]
+            if args.session is not None:
+                context = agy["session_contexts"].get(args.session, 0)
+                agy.update(session=args.session, session_context_tokens=context)
+            if context >= 80000:
                 agy["handoff_recommended"] = True
                 print("warning: AGY context reached 80000 tokens; handoff recommended", file=sys.stderr)
         if args.codex_jsonl:

@@ -18,7 +18,7 @@
 涉及不可逆外写（push/PR/发版等）、权限与安全边界、付费闸门或核心规则大改时至少为中等，不得归为小修或跳过独立审查。实际发版须走发版档。冻结确认单写明档位，冻结后协调者不得自行降档。
 
 - 先判熔断。触及返工熔断条件时立即 `gate-create` 停机，不自动升级派单。熔断条件包括触及红线、同一指纹连续 2 次未消、已修指纹复现、旧指纹连续 2 轮未净减少、用尽总返工预算仍未通过。
-- 中等及以上未触发熔断时，默认由 AGY 只读语义审查（仅用 `read_file`，禁止 `write_file`，每次最多 1 次 shell 触发用于发送 `worker_done`）。须同时满足 `conflux usage` 返回 `agy_allowed_next: true` 且计入候选后 `2 × AGY_calls < Codex_calls`。任一额度条件不满足时回退独立新上下文 Codex，记录回退原因。AGY 给出 `REQUEST_CHANGES` 且需复核时，可派独立新上下文 Codex 复核，仍先判熔断。用户本轮显式点名 Claude 时按 AGENTS.md 执行。
+- 中等及以上未触发熔断时，默认由 AGY 只读语义审查（仅用 `read_file`，禁止 `write_file`，每次最多 1 次 shell 触发用于发送 `worker_done`）。须同时满足 `conflux usage` 返回 `agy_allowed_next: true` 且计入候选后 `2 × AGY_calls < Codex_calls`。任一额度条件不满足时回退独立新上下文 Codex，记录回退原因。新 5h 窗口冷启动时，`codex_calls < 3` 自动回退独立新上下文 Codex 并记录原因。`codex_calls >= 3` 时，在上述配比条件满足后恢复优先派 AGY。AGY 给出 `REQUEST_CHANGES` 且需复核时，可派独立新上下文 Codex 复核，仍先判熔断。用户本轮显式点名 Claude 时按 AGENTS.md 执行。
 - 串行派 AGY 时，在审查单内联同一快照的 DSH 实测证据。并行审查结论暂定，协调者核对同一快照的 DSH 回执后方可验收；DSH 缺证据或转红均不得验收，转红时该审查作废。
 - 审查核对多退出路径与异步竞态的状态顺序、外部输入（含 JSON `null`）与类型边界，以及跨 2 处及以上文档与代码的规则一致性。AGY 一律以内联 `worker_done` 回报交付（≤10 行），由协调者按需保存详情。其他模型结论 ≤10 行时内联，>10 行时落文件，回报仅附摘要和路径。DSH 初筛文件保存实测输出。
 

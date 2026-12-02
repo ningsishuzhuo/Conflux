@@ -90,7 +90,7 @@ conflux usage
 
 1. **在对话中提需求**。触发 `/conflux-autonomy`，由协调者检查本机路由、依赖和工作区。
 2. **在打磨期对齐方案**。和协调者明确目标、任务依赖、工作区和验收方式。需要查证时，由协调者派只读调研，再结合证据形成草案。
-3. **确认完整契约后执行**。你明确拍板后，协调者安排执行者，按契约指定的审查安排及实测证据验收。
+3. **确认完整契约后执行**。你明确拍板后，AGY 按 [dispatch 冷层](.agents/skills/dispatch/references/release-handoff.md) 用 Orca 一步全交接给 Codex。小修可在当前分支接力，中等及以上用隔离工作树。收到交接回执后原 AGY 停止，Codex 安排执行与验收。
 4. **随时查看用量**。手动运行 `conflux usage`，查看最近五小时的派单量、下一次 AGY 派单是否允许，以及可用的会话用量数据。
 5. **在新会话续跑**。里程碑验收后，协调者发布并读回交接单。新会话核对 Orca 中的 Run、Task 和 Dispatch，再按 `Next` 继续。
 
@@ -98,7 +98,8 @@ conflux usage
 
 | 角色 | 职责与约束 |
 | --- | --- |
-| 协调者（Codex） | 负责定契约、做决策和验收。可直接用 `read_file` 读取 ≤3 个已知文件。联网检索、扫仓、读 ≥4 个业务文件或运行业务命令时，首步交给 DeepSeek Harness（DSH）。协调上下文 ≥80000 token 或 `handoff_recommended=true` 时先交接再派单。拟派 AGY 前，当前窗口的计数须满足 `2 × (AGY + 1) < Codex`。 |
+| 协调者（AGY） | 负责日常需求对话、打磨期协调及只读语义审查。审查派单受 5h 滚动限额约束。冻结后一步全交接给 Codex。 |
+| 执行期协调者（Codex） | 负责定契约、做决策和验收。可直接用 `read_file` 读取 ≤3 个已知文件。联网检索、扫仓、读 ≥4 个业务文件或运行业务命令时，首步交给 DeepSeek Harness（DSH）。协调上下文 ≥80000 token 或 `handoff_recommended=true` 时先交接再派单。拟派 AGY 前，当前窗口的计数须满足 `2 × (AGY + 1) < Codex`。 |
 | DSH（DeepSeek Harness） | 做只读调研和客观验收。冻结后也可在干净工作区做小范围机械改动，并附 `git status`。只给一次机会，证据不足或失败即转 Codex。 |
 | Codex | 承担主要实施，包括语义设计、多文件改造、文案、演示文稿和科研。 |
 | Claude | 用于定点审查或重大裁决，默认拒绝。本轮明确点名 Claude、Claude Code 或 cc 且意图清晰时免二次确认，仍通过 `--authorize-paid` 记账。协调者主动提议或意图模糊时走 Orca 确认门。 |
@@ -110,7 +111,7 @@ conflux usage
 冻结需要四项齐备：含依赖关系和工作区的任务图、由协调者持有的验收标准、执行安全红线、按共用规则执行的 Claude 点名授权策略。冻结确认单须写明小修、中等或发版档位，冻结后协调者不得自行降档。涉及不可逆外写（push/PR/发版等）、权限与安全边界、付费闸门或核心规则大改时至少为中等，不得归为小修或跳过独立审查。实际发版须走发版档。小修仍须经 DSH 初筛，不安排独立审查须在冻结确认单写明原因。中等包含实施与一次独立语义审查，实施者自检与实测均通过后可并行派发 DSH 初筛与审查，初筛转红则审查作废。发版走全流程。
 
 先判熔断。触及返工熔断条件时立即 `gate-create` 停机，不自动升级派单。熔断条件包括触及红线、同一指纹连续 2 次未消、已修指纹复现、旧指纹连续 2 轮未净减少、用尽总返工预算仍未通过。
-中等及以上未触发熔断时，默认由 AGY 只读语义审查（仅用 `read_file`，禁止 `write_file`，每次最多 1 次 shell 触发用于发送 `worker_done`）。须同时满足 `conflux usage` 返回 `agy_allowed_next: true` 且计入候选后 `2 × AGY_calls < Codex_calls`。任一额度条件不满足时回退独立新上下文 Codex，记录回退原因。AGY 给出 `REQUEST_CHANGES` 且需复核时，可派独立新上下文 Codex 复核，仍先判熔断。用户本轮显式点名 Claude 时按 AGENTS.md 执行。
+中等及以上未触发熔断时，默认由 AGY 只读语义审查（仅用 `read_file`，禁止 `write_file`，每次最多 1 次 shell 触发用于发送 `worker_done`）。须同时满足 `conflux usage` 返回 `agy_allowed_next: true` 且计入候选后 `2 × AGY_calls < Codex_calls`。任一额度条件不满足时回退独立新上下文 Codex，记录回退原因。新 5h 窗口冷启动时，`codex_calls < 3` 自动回退独立新上下文 Codex 并记录原因。`codex_calls >= 3` 时，在上述配比条件满足后恢复优先派 AGY。AGY 给出 `REQUEST_CHANGES` 且需复核时，可派独立新上下文 Codex 复核，仍先判熔断。用户本轮显式点名 Claude 时按 AGENTS.md 执行。
 串行派 AGY 时，在审查单内联同一快照的 DSH 实测证据。并行审查结论暂定，协调者核对同一快照的 DSH 回执后方可验收；DSH 缺证据或转红均不得验收，转红时该审查作废。
 审查核对多退出路径与异步竞态的状态顺序、外部输入（含 JSON `null`）与类型边界，以及跨 2 处及以上文档与代码的规则一致性。AGY 一律以内联 `worker_done` 回报交付（≤10 行），由协调者按需保存详情。其他模型结论 ≤10 行时内联，>10 行时落文件，回报仅附摘要和路径。DSH 初筛文件保存实测输出。
 
@@ -161,10 +162,12 @@ conflux usage
 | `agy_calls`、`codex_calls`、`other_calls` | 按代理归类的派单数。 |
 | `agy_allowed_next` | 当前账本可见记录是否允许下一次 AGY 派单。 |
 | `paid_calls`、`total_dispatches` | 付费派单数和全部派单数。 |
-| `agy_coordinator` | 启用 AGY 日志读取时，额外展示协调会话数、轮次、各类 token 计数及最新轮次的最大上下文 token 数，达到 `80000` 时 `handoff_recommended` 为 `true`。 |
+| `agy_coordinator` | 启用 AGY 日志读取时，额外展示协调会话数、轮次、各类 token 计数、`non_cache_tokens`（输入加输出）及 `session_contexts`（会话 ID 到最新上下文 token 数的映射）。 |
 | `codex_tokens` | 显式提供 `--codex-jsonl <path>` 时，展示该会话的窗口 token 用量或统计状态。 |
 
 例如，窗口内有 3 次 Codex 派单、0 次 AGY 派单时，`agy_allowed_next` 为 `true`。实际订阅额度以服务商显示为准。
+
+`conflux usage --session <id>` 接受非空白会话 ID。读取 AGY 日志时额外返回 `session` 和 `session_context_tokens`（未知 ID 为 0），仅按该会话判断交接。省略 `--session` 时沿用最大上下文 `max_turn_context_tokens`。适用的上下文达到 `80000` 时返回 `handoff_recommended: true` 并向 stderr 提示。未读取 AGY 日志时省略 `agy_coordinator`。
 
 ### `conflux wait` · 从原生客户端等待 Orca 派单
 
@@ -221,7 +224,7 @@ conflux handoff verify --dir handoffs --file handoff.md
 
 | 术语 | 含义 |
 | --- | --- |
-| AGY / Codex / DSH | Antigravity 仅担任只读评审，Codex 可负责协调或实施，DeepSeek Harness 负责调研与客观验收。 |
+| AGY / Codex / DSH | Antigravity 负责打磨期协调和只读评审，Codex 负责执行期协调或实施，DeepSeek Harness 负责调研与客观验收。 |
 | 五小时滚动窗口 | 从查询时间往前推五小时，左端点排除，右端点包含。 |
 | `dispatchId` | Orca 派单回执中的唯一标识，用于账本去重和对照执行结果。 |
 | `handoff` / `Next` | 记录跨会话接手信息的文件 / 接手后的具体下一步。 |

@@ -15,3 +15,12 @@ conflux evolve resolve --id "$PROPOSAL_ID" --status accepted
 - 发布 handoff 移交控制权前核对释放状态，须立即释放时执行 `worker-release`；未释放须在 `Next` 写明当前归属及释放责任。
 - handoff 为 LF 结尾的 6 行 Markdown，字段依次为 `# <Title>` / `ID: <id>` / `Run: <run>` / `Task: <task>` / `Dispatch: <dispatch>` / `Next: <next>`。目录须已存在。`--file` 按当前 `cwd` 解析，优先传绝对路径。若存在未授权外写（push/PR/发版），`Next` 须写明需新授权或冻结新契约后执行。publish 为 0 新建、10 已存在且一致、11 冲突；verify 为 0 一致、11 冲突；缺文件或目录为 2。publish 返回 0 或 10 后继续 verify。
 - evolve 主要用于冻结执行期（打磨期持续消耗按冷层记为 `friction`，须收尾时经用户明确确认且不改业务仓库）；结案可用 `--category` 批量处理，规则或 Skill 变更须人工冻结。
+
+## AGY 冻结后一步全交接
+
+以下参数已用 Orca 1.4.285 的 `--help` 核验。
+
+- 小修或当前分支原位接力：`orca agent launch --agent codex --worktree active --focus --prompt "<简短契约或路径>" --json`
+- 中等及以上或多文件隔离：`orca worktree create --name <name> --no-parent --agent codex --activate --prompt "<简短契约或路径>" --json`
+
+两命令均无 `--prompt-file`。短单行契约可内联到 `--prompt`，长或多行契约先写入会话 scratch 文件，再以绝对路径作为 `--prompt` 参数，禁用 heredoc。确认交接回执为 `journaled` 或 `handed-to-terminal` 后，原 AGY 停止，控制权完全移交 Codex。这是单层协调者接力。

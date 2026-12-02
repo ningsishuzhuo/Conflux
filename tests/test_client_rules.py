@@ -95,6 +95,8 @@ class ClientRulesTests(unittest.TestCase):
                 self.assertRegex(content, r"默认由 AGY 只读语义审查.*仅用 `read_file`"
                                            r".*`agy_allowed_next: true`.*2 × AGY_calls < Codex_calls"
                                            r".*任一额度条件不满足时回退独立新上下文 Codex.*记录回退原因")
+                self.assertRegex(content, r"`codex_calls < 3` 自动回退独立新上下文 Codex 并记录原因")
+                self.assertIn("`codex_calls >= 3`", content)
                 self.assertRegex(content, r"AGY 给出 `REQUEST_CHANGES` 且需复核时"
                                            r".*独立新上下文 Codex")
         self.assertLessEqual(len((ROOT / checklist).read_text(encoding="utf-8").splitlines()), 50)
@@ -107,7 +109,8 @@ class ClientRulesTests(unittest.TestCase):
         self.assertIn("协调者全局反越权红线（不分冻结前后，Codex/AGY 通用）",
                       content.splitlines()[0])
         self.assertIn("直接用 `read_file` 读取 ≤3 个已知文件", content.splitlines()[0])
-        for term in ("AGY 仅担任只读评审", "≥80000 token", "handoff_recommended=true",
+        for term in ("AGY 负责日常需求对话、打磨期协调与只读语义审查",
+                     "原 AGY 停止", "Codex 负责执行期协调", "≥80000 token", "handoff_recommended=true",
                      "先交接再派单", "交接/发版时再读冷层"):
             self.assertIn(term, content)
         for term in ("硬隔离", "辅助检测", "软约束", "-s read-only -a never",
@@ -155,7 +158,8 @@ class ClientRulesTests(unittest.TestCase):
             ),
             ".agents/skills/autonomy/references/edge-cases.md": (
                 "原样报告命令与报错", "禁止跨工作区翻源码", "执行前必二次确认",
-                "里程碑切新会话交接", "max_turn_context_tokens >= 80000",
+                "里程碑切新会话交接", "达到 80K 上下文阈值",
+                "指定 `--session` 时看该会话，否则看 `max_turn_context_tokens`",
                 "同一问题连续 2 次无收敛", "发布并核验 6 行 handoff",
                 "<id>-notes.md", "确认可读", "可复制的新会话续跑首句",
             ),
@@ -206,6 +210,16 @@ class ClientRulesTests(unittest.TestCase):
         self.assertTrue(cold.is_file())
         release = cold.read_text(encoding="utf-8")
         self.assertLessEqual(len(release.splitlines()), 50)
+        for term in ("orca agent launch --agent codex --worktree active --focus --prompt",
+                     "orca worktree create --name <name> --no-parent --agent codex --activate --prompt",
+                     "无 `--prompt-file`", "绝对路径", "禁用 heredoc",
+                     "`journaled` 或 `handed-to-terminal`", "原 AGY 停止"):
+            self.assertIn(term, release)
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for term in ("协调者（AGY）", "执行期协调者（Codex）", "Orca 一步全交接",
+                     "--session <id>", "non_cache_tokens", "session_contexts",
+                     "session_context_tokens", "handoff_recommended"):
+            self.assertIn(term, readme)
         for command in ("orca orchestration worker-release", "conflux handoff publish",
                         "conflux handoff verify", "conflux evolve record",
                         "conflux evolve list", "conflux evolve resolve"):
@@ -222,6 +236,10 @@ class ClientRulesTests(unittest.TestCase):
                 self.assertIn(term, content)
         lifecycle = edge.read_text(encoding="utf-8")
         for term in ("orca orchestration worker-show --dispatch <id> --full --json",
+                     '回执为 `mode: "terminal"`', '回执为 `mode: "structured"`',
+                     "一次性 45s timer", "TimerCondition: any",
+                     "orca terminal read --terminal <handle> --screen",
+                     "`429`、`5xx` 或 `retrying` 立即执行下节 API 重试止损",
                      "observation.agentWait", "worker.stage: input_accepted",
                      "worker.state", "worker.lastError", "worker.effects"):
             self.assertIn(term, lifecycle)

@@ -106,6 +106,51 @@ sys.exit(int(sys.argv[8]))
         result = self.usage()
         self.assertEqual((result["paid_calls"], result["total_dispatches"]), (1, 2))
 
+    def test_session_without_brain_and_blank_session(self):
+        self.assertNotIn("agy_coordinator", self.usage("--session", "unknown"))
+        for value in ("", "  ", "\t"):
+            with self.subTest(value=value):
+                result = self.run_cli("usage", "--session", value)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--session", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_session_handoff_uses_latest_context_for_selected_id(self):
+        first, second = self.root / "cli", self.root / "desktop"
+        for directory, session, stamp, context in (
+            (first, "long", NOW, 80000),
+            (first, "short", NOW, 30),
+            (second, "short", "2026-11-26T09:00:00Z", 90000),
+        ):
+            path = directory / session / ".system_generated/logs/transcript.jsonl"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(dict(type="PLANNER_RESPONSE", created_at=stamp,
+                                            input_tokens=context - 10, cache_read_tokens=10,
+                                            output_tokens=2)), encoding="utf-8")
+            mtime = 1 if directory == first else 2
+            os.utime(path, (mtime, mtime))
+        options = ("--agy-brain-dir", str(first), "--agy-brain-dir", str(second))
+        for session, context, warns in ((None, None, True), ("long", 80000, True),
+                                        ("short", 30, False), ("unknown", 0, False)):
+            with self.subTest(session=session):
+                selection = () if session is None else ("--session", session)
+                response = self.run_cli("usage", *options, *selection)
+                self.assertEqual(response.returncode, 0, response.stderr)
+                agy = json.loads(response.stdout)["agy_coordinator"]
+                self.assertEqual(agy["session_contexts"], {"long": 80000, "short": 30})
+                self.assertEqual(agy["non_cache_tokens"], 170006)
+                self.assertEqual(agy["max_turn_context_tokens"], 90000)
+                self.assertEqual(agy.get("handoff_recommended"), True if warns else None)
+                self.assertEqual(len(response.stderr.splitlines()), int(warns))
+                if warns:
+                    self.assertIn("handoff", response.stderr)
+                if session is None:
+                    self.assertNotIn("session", agy)
+                    self.assertNotIn("session_context_tokens", agy)
+                else:
+                    self.assertEqual((agy["session"], agy["session_context_tokens"]),
+                                     (session, context))
+
     def test_agy_coordinator_aggregates_latest_context_in_each_session(self):
         brain = self.root / "brain"
         for session, entries in {
@@ -124,7 +169,8 @@ sys.exit(int(sys.argv[8]))
             os.utime(path, (1, 1))
         self.assertEqual(self.usage("--agy-brain-dir", str(brain))["agy_coordinator"],
                          dict(sessions=2, turns=3, input_tokens=130, cache_read_tokens=6,
-                              output_tokens=9, total_tokens=145, max_turn_context_tokens=22))
+                              output_tokens=9, total_tokens=145, max_turn_context_tokens=22,
+                              non_cache_tokens=139, session_contexts={"one": 12, "two": 22}))
 
     def test_agy_usage_merges_resolved_paths_and_warns_at_threshold(self):
         first, second = self.root / "cli", self.root / "desktop"
@@ -144,7 +190,8 @@ sys.exit(int(sys.argv[8]))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 expected = dict(sessions=2, turns=2, input_tokens=context + 3,
                                 cache_read_tokens=4, output_tokens=6,
-                                total_tokens=context + 13, max_turn_context_tokens=context)
+                                total_tokens=context + 13, max_turn_context_tokens=context,
+                                non_cache_tokens=context + 9, session_contexts={"session": context})
                 if context == 80000:
                     expected["handoff_recommended"] = True
                     self.assertEqual(len(result.stderr.splitlines()), 1)
@@ -157,7 +204,8 @@ sys.exit(int(sys.argv[8]))
         self.assertNotIn("agy_coordinator", self.usage())
         self.assertEqual(self.usage("--agy-brain-dir", str(self.root / "missing"))["agy_coordinator"],
                          dict(sessions=0, turns=0, input_tokens=0, cache_read_tokens=0,
-                              output_tokens=0, total_tokens=0, max_turn_context_tokens=0))
+                              output_tokens=0, total_tokens=0, max_turn_context_tokens=0,
+                              non_cache_tokens=0, session_contexts={}))
 
     def test_strict_ratio_and_other_agents(self):
         self.assertEqual(self.dispatch("antigravity", "a").returncode, 2)
