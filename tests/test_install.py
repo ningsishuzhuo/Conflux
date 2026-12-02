@@ -77,6 +77,28 @@ class InstallTests(unittest.TestCase):
         self.assertIn(str(links[0]), result.stderr)
         self.assertFalse(links[0].is_symlink())
 
+    def test_antigravity_desktop_links_and_drift(self):
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("dispatch", "autonomy"):
+            link = self.home / ".gemini/config/skills" / f"conflux-{name}"
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(link.resolve(), ROOT / ".agents/skills" / name)
+        snapshot = lambda: {p: p.lstat().st_mtime_ns for p in self.home.rglob("*")}
+        before = snapshot()
+        self.assertEqual(self.run_install("--check").returncode, 0)
+        self.assertEqual(snapshot(), before)
+        old = self.home / ".cc-switch/skills/conflux-autonomy"
+        old.mkdir(parents=True)
+        link.unlink()
+        link.symlink_to(old)
+        before = snapshot()
+        result = self.run_install("--check")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(link), result.stderr)
+        self.assertIn("./install.sh", result.stderr)
+        self.assertEqual(snapshot(), before)
+
     def test_dry_run_writes_nothing(self):
         self.assertEqual(self.run_install('--dry-run').returncode, 0)
         self.assertEqual(list(self.home.iterdir()), [])

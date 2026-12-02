@@ -1,9 +1,12 @@
 ---
 name: conflux-autonomy
-description: "打磨、冻结和验收协作任务，用于继续推进或安排验收。"
+description: "打磨、冻结和验收协作任务，用于继续推进、深度调研、大批核查或安排验收。"
 ---
 
 # 自主推进
+
+- 协调者仅直读 ≤6 个已知文件或执行单条轻量只读核查（如 `git status`）。
+- 扫仓、联网、大批核查、长输出和全量测试首步一律派 DSH。Plan Mode 禁止借只读调查名义连跑多轮读仓或 shell。
 
 0. 预检：读 `conflux-dispatch` 和 `~/.config/conflux/policy.json`，运行 `conflux usage`。
    首次 Orca 派单前或核对 Orca 参数、恢复流程时，按需运行 `orca skills get orchestration`。
@@ -37,12 +40,11 @@ description: "打磨、冻结和验收协作任务，用于继续推进或安排
 ## 跨仓规则
 
 协调者通过 Conflux 与 Orca 按契约推进，协调稿存放于业务仓库外的会话 scratch。
-打磨期的深度调研由 DSH 只读执行，避免跨工作区读取无关文件或翻查外部工具源码。
 冻结后由 Codex 协调者负责契约、决策和验收，执行者在独立授权工作区交付。
 
 - 开场对齐 PR、发版或本地收尾，并冻结外写的唯一目标、参数和执行者。参数或目标变化时重新确认。
 - AGY 与 Orca 内 Gemini 同为打磨协调者。冻结后一步全交接给 Codex，原协调者停止。
-- 扁平派单，worker 禁止再派生。协调者可直接读取 ≤6 个已知文件或执行单条轻量只读核查，如 `git status`。扫仓、联网、大批核查、长输出和全量测试先派 DSH，一次失败转 Codex。
+- 扁平派单，worker 禁止再派生。
 - 审写分离。Codex 用硬隔离，AGY 用软约束，Gemini 的 BeforeTool 是可选手动安装示例，保留 Orca hook。
 - Claude 默认拒绝。本轮明确点名 Claude、Claude Code 或 cc 且用途清楚时免二次确认，仍经 `--authorize-paid` 记账。其他情形走 gate。
 - 250K 是阶段收口交接软提示。运行中保持模型、effort 与模式稳定，让 worker 读取大日志或截图并返回摘要。

@@ -37,15 +37,22 @@ class ClientRulesTests(unittest.TestCase):
         for marker in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
             self.assertNotIn(marker, hot)
 
-    def test_review_default_and_fallback_match(self):
+    def test_review_default_and_explicit_agy_gate_match(self):
         readme = (ROOT / "README.md").read_text().split("**v0.1.0**")[0]
         review = (SKILLS / "autonomy/references/review-checklists.md").read_text()
         for source in (readme, review):
             for marker in ("agy_allowed_next", "2 × AGY_calls < Codex_calls",
-                           "codex_calls < 3", "独立新上下文 Codex"):
+                           "默认由独立新上下文 Codex", "显式指定 Antigravity",
+                           "串行审查时，在审查单内联同一快照的 DSH 实测证据"):
                 self.assertIn(marker, source)
-            defaults = re.findall(r"默认由 (\w+) 只读语义审查", source)
-            self.assertEqual(defaults, ["AGY"])
+            self.assertNotIn("默认由 AGY", source)
+            self.assertNotIn("恢复优先派 AGY", source)
+
+    def test_coordinator_limits_appear_at_both_entry_points(self):
+        for path in (ROOT / "AGENTS.md", SKILLS / "autonomy/SKILL.md"):
+            header = "\n".join(path.read_text().splitlines()[:10])
+            for marker in ("≤6", "git status", "全量测试首步一律派 DSH", "Plan Mode"):
+                self.assertIn(marker, header)
 
     def test_handoff_fields(self):
         source = (SKILLS / "dispatch/references/release-handoff.md").read_text()

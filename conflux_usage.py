@@ -1,5 +1,5 @@
 import argparse, json, os, sys
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -76,20 +76,16 @@ def codex_tokens(path, now):
     return dict(evidence, status="ok", total_tokens=tokens)
 
 
-def user_path(variable, suffix):
-    return Path(os.environ.get(variable) or Path(os.environ["USERPROFILE"]) / suffix)
-
-
 def agy_coordinator(brain_dirs, now, prune_old):
     start = now - timedelta(hours=5)
     fields = ("input_tokens", "cache_read_tokens", "output_tokens")
     result = dict.fromkeys(("sessions", "turns", *fields, "total_tokens",
-                            "max_turn_context_tokens"), 0)
-    latest_by_session = {}
+                            "max_turn_context_tokens", "cache_drops"), 0)
+    turns_by_session = defaultdict(list)
     paths = (path for directory in dict.fromkeys(p.resolve() for p in brain_dirs)
              for path in directory.glob("*/.system_generated/logs/transcript.jsonl"))
     for path in paths:
-        latest = None
+        turns = []
         try:
             if prune_old and path.stat().st_mtime < start.timestamp():
                 continue
@@ -100,29 +96,29 @@ def agy_coordinator(brain_dirs, now, prune_old):
             for line in source:
                 try:
                     row = json.loads(line)
-                    created_at = row.get("created_at")
-                    if row.get("type") != "PLANNER_RESPONSE" or not isinstance(created_at, str):
+                    if row.get("type") != "PLANNER_RESPONSE" or not isinstance(row.get("created_at"), str):
                         continue
-                    stamp = utc(created_at)
+                    stamp = utc(row["created_at"])
                 except (ValueError, AttributeError, OverflowError):
                     continue
-                if not start < stamp <= now:
-                    continue
-                tokens = [value if type(value) is int and value >= 0 else 0
-                          for value in map(row.get, fields)]
-                result["turns"] += 1
-                for field, value in zip(fields, tokens):
-                    result[field] += value
-                if latest is None or stamp >= latest:
-                    latest = stamp
-                    context = tokens[0] + tokens[1]
-        if latest is not None:
+                if start < stamp <= now:
+                    tokens = [value if type(value) is int and value >= 0 else 0 for value in map(row.get, fields)]
+                    turns.append((stamp, *tokens[:2]))
+                    for field, value in zip(fields, tokens):
+                        result[field] += value
+        if turns:
+            _, inputs, cache = max(reversed(turns), key=lambda turn: turn[0])
+            result["max_turn_context_tokens"] = max(result["max_turn_context_tokens"], inputs + cache)
             result["sessions"] += 1
-            result["max_turn_context_tokens"] = max(result["max_turn_context_tokens"], context)
-            session = path.parents[2].name
-            if session not in latest_by_session or latest >= latest_by_session[session][0]:
-                latest_by_session[session] = (latest, context)
-    result["session_contexts"] = {session: context for session, (_, context) in latest_by_session.items()}
+            result["turns"] += len(turns)
+            turns_by_session[path.parents[2].name].extend(turns)
+    contexts = result["session_contexts"] = {}
+    for session, turns in turns_by_session.items():
+        context = 0
+        for _, inputs, cache in sorted(turns, key=lambda turn: turn[0]):
+            result["cache_drops"] += context > 20000 and cache * 2 < context and inputs > 15000
+            context = inputs + cache
+        contexts[session] = context
     result["non_cache_tokens"] = result["input_tokens"] + result["output_tokens"]
     cache = result["cache_read_tokens"]
     return dict(result, total_tokens=result["non_cache_tokens"] + cache,
@@ -157,9 +153,11 @@ def usage(argv, ledger=None, windows_wrapper=False):
             if context >= 250000:
                 agy["handoff_recommended"] = True
                 print("warning: AGY context reached 250000 tokens; handoff recommended", file=sys.stderr)
+            if agy["non_cache_tokens"] >= 3000000:
+                agy["high_burn_warning"] = True
+                print("warning: AGY five-hour non-cache usage reached 3000000 tokens", file=sys.stderr)
         if args.codex_jsonl:
-            paths = dict.fromkeys(path.resolve() for path in args.codex_jsonl)
-            result["codex_tokens"] = [codex_tokens(path, now) for path in paths]
+            result["codex_tokens"] = [codex_tokens(path, now) for path in dict.fromkeys(p.resolve() for p in args.codex_jsonl)]
     except DATA_ERRORS as error:
         parser.error(f"cannot read usage: {error}")
     print(json.dumps(result))

@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import selectors
 import subprocess
 import sys
 import tempfile
@@ -133,6 +134,75 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(result.returncode, 7, result.stderr)
         self.assertEqual(result.stdout, '{"dispatchId":"d1","requestId":"r1"}\n')
         self.assertEqual(result.stderr, "orca stderr\n")
+
+    def test_sender_hint_only_for_unanchored_failures(self):
+        marker = "no_active_sender_terminal"
+        for status, native, stream in ((7, (), "stderr"), (7, (), "stdout"),
+                                       (7, ("--from", "anchor"), "stderr"),
+                                       (7, ("--from=anchor",), "stderr"), (0, (), "stderr")):
+            with self.subTest(status=status, native=native, stream=stream):
+                self.stub = fake_orca(self.stub,
+                    f"import sys\nprint({marker!r}, file=sys.{stream})\nsys.exit({status})\n")
+                result = self.dispatch(native=native)
+                self.assertEqual(result.returncode, status)
+                self.assertEqual(result.stdout, marker + "\n" if stream == "stdout" else "")
+                original = marker + "\n" if stream == "stderr" else ""
+                if status and not native:
+                    self.assertTrue(result.stderr.startswith(original))
+                    self.assertIn("orca terminal create --worktree path:<dir>", result.stderr)
+                    self.assertIn("--from <handle>", result.stderr)
+                    self.assertEqual(len(result.stderr[len(original):].splitlines()), 1)
+                else:
+                    self.assertEqual(result.stderr, original)
+
+    @unittest.skipIf(os.name == "nt", "Windows selectors do not support subprocess pipes")
+    def test_unanchored_dispatch_relays_both_streams_before_exit(self):
+        release = self.root / "release"
+        self.stub = fake_orca(self.stub,
+            "from pathlib import Path\nimport sys, time\n"
+            "print('stdout ready', flush=True)\n"
+            "print('stderr ready', file=sys.stderr, flush=True)\n"
+            "deadline = time.monotonic() + 10\n"
+            f"while not Path({str(release)!r}).exists():\n"
+            "    if time.monotonic() >= deadline:\n        sys.exit(8)\n"
+            "    time.sleep(0.01)\n")
+        command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
+                   "--agent", "codex", "--profile", "default", "--model", "example",
+                   "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ, b"stdout ready\n")
+                    selector.register(process.stderr, selectors.EVENT_READ, b"stderr ready\n")
+                    while selector.get_map():
+                        ready = selector.select(timeout=5)
+                        self.assertTrue(ready, "Orca output must arrive before the child can exit")
+                        for key, _ in ready:
+                            self.assertEqual(key.fileobj.readline(), key.data)
+                            selector.unregister(key.fileobj)
+                self.assertIsNone(process.poll())
+            finally:
+                release.touch()
+            self.assertEqual(process.communicate(timeout=5), (b"", b""))
+            self.assertEqual(process.returncode, 0)
+
+    def test_closed_stdout_stops_dispatch_without_waiting_for_orca_exit(self):
+        self.stub = fake_orca(self.stub,
+            "import os, sys, time\n"
+            "deadline = time.monotonic() + 10\n"
+            "while time.monotonic() < deadline:\n"
+            "    os.write(sys.stdout.fileno(), b'x' * 65536)\n")
+        command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
+                   "--agent", "codex", "--profile", "default", "--model", "example",
+                   "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            process.stdout.close()
+            try:
+                self.assertNotEqual(process.wait(timeout=5), 0)
+                self.assertTrue(process.stderr.read())
+            finally:
+                if process.poll() is None:
+                    process.kill()
 
     def test_production_line_limit(self):
         lines = CLI.read_text(encoding="utf-8").splitlines()

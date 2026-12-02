@@ -1,4 +1,5 @@
 import argparse
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait as wait_futures
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,7 @@ import sys
 
 from conflux_evolve import evolve
 from conflux_handoff import exclusive_lock, handoff
-from conflux_usage import DATA_ERRORS, ledger_rows, usage, user_path, utc, window
+from conflux_usage import DATA_ERRORS, ledger_rows, usage, utc, window
 from conflux_wait import wait
 
 
@@ -68,6 +69,52 @@ def append_receipt(path, output, now, route):
                 ledger.seek(-1, 2)
             prefix = b"\n" if ledger.read(1) not in (b"", b"\n") else b""
             ledger.write(prefix + (json.dumps(row) + "\n").encode("utf-8"))
+
+
+def user_path(variable, suffix):
+    return Path(os.environ.get(variable) or Path(os.environ["USERPROFILE"]) / suffix)
+
+
+def relay_output(source, destination, record=False):
+    marker = b"no_active_sender_terminal"
+    receipt = bytearray()
+    tail, found = b"", False
+    with source:
+        while chunk := source.read1(65536):
+            destination.write(chunk)
+            destination.flush()
+            if record:
+                receipt.extend(chunk)
+            found = found or marker in tail + chunk
+            tail = (tail + chunk)[1 - len(marker):]
+    return bytes(receipt), found, bool(tail and not tail.endswith(b"\n"))
+
+
+def run_dispatch(command, cwd, has_ledger, diagnose_sender):
+    if not diagnose_sender:
+        result = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE if has_ledger else None)
+        if result.stdout is not None:
+            sys.stdout.buffer.write(result.stdout)
+            sys.stdout.buffer.flush()
+        return result.returncode, result.stdout
+
+    with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        with ThreadPoolExecutor(max_workers=2) as relay:
+            stdout = relay.submit(relay_output, process.stdout, sys.stdout.buffer, has_ledger)
+            stderr = relay.submit(relay_output, process.stderr, sys.stderr.buffer)
+            completed, _ = wait_futures((stdout, stderr), return_when=FIRST_EXCEPTION)
+            if any(future.exception() is not None for future in completed):
+                process.kill()
+            receipt, stdout_matched, _ = stdout.result()
+            _, stderr_matched, needs_newline = stderr.result()
+        status = process.wait()
+    if status and (stdout_matched or stderr_matched):
+        if needs_newline:
+            print(file=sys.stderr)
+        print('For an external client, run orca terminal create --worktree path:<dir> --title "conflux-coord" '
+              "--environment local --json and pass --from <handle> after -- (see conflux-dispatch).",
+              file=sys.stderr)
+    return status, receipt
 
 
 def main(argv):
@@ -132,20 +179,18 @@ def main(argv):
     binary = str(Path(args.orca_bin).absolute()) if os.path.dirname(args.orca_bin) else args.orca_bin
     command = [binary, "orchestration", "worker-start", "--agent", args.agent, *([] if args.model == "default" else ["--model", args.model]), *native]
     command += ["--keep-open"] if route["keep_open_default"] and "--keep-open" not in native else []
+    diagnose_sender = not any(token.partition("=")[0] == "--from" for token in native)
     try:
-        result = subprocess.run(command, cwd=args.cwd, stdout=subprocess.PIPE if args.ledger else None)
+        status, receipt = run_dispatch(command, args.cwd, ledger is not None, diagnose_sender)
     except OSError as error:
         print(error, file=sys.stderr)
         return 127 if isinstance(error, FileNotFoundError) else 126
-    if args.ledger is not None:
-        sys.stdout.buffer.write(result.stdout)
-        sys.stdout.buffer.flush()
-        if result.returncode == 0:
-            try:
-                append_receipt(ledger, result.stdout, utc(args.now), route)
-            except DATA_ERRORS as error:
-                print(f"cannot append ledger: {error}", file=sys.stderr)
-    return result.returncode if result.returncode >= 0 else 128 - result.returncode
+    if ledger is not None and status == 0:
+        try:
+            append_receipt(ledger, receipt, utc(args.now), route)
+        except DATA_ERRORS as error:
+            print(f"cannot append ledger: {error}", file=sys.stderr)
+    return status if status >= 0 else 128 - status
 
 
 if __name__ == "__main__":

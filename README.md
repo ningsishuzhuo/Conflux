@@ -27,9 +27,9 @@ cd Conflux
 ./install.sh --check
 ```
 
-`--dry-run` 只检查依赖和软链冲突，不写文件。临时测试时可用 `--skip-orca-check` 跳过安装阶段的 Orca 检查，实际派单仍需要 Orca。`--check` 验证七个软链是否正确，无需写入。
+`--dry-run` 只检查依赖和软链冲突，不写文件。临时测试时可用 `--skip-orca-check` 跳过安装阶段的 Orca 检查，实际派单仍需要 Orca。`--check` 验证九个软链是否正确，无需写入。
 
-安装脚本创建账本目录 `~/.local/state/conflux/`，并建立七个软链。软链直接指向克隆目录，请保留克隆目录及其位置。
+安装脚本创建账本目录 `~/.local/state/conflux/`，并建立九个软链。软链直接指向克隆目录，请保留克隆目录及其位置。检测到失效或指向其他位置的软链时，先按提示移除冲突软链，再重跑 `./install.sh`。
 
 | 软链 | 仓库内目标 |
 | --- | --- |
@@ -38,6 +38,8 @@ cd Conflux
 | `~/.agents/skills/conflux-autonomy` | `.agents/skills/autonomy/` |
 | `~/.gemini/skills/conflux-dispatch` | `.agents/skills/dispatch/` |
 | `~/.gemini/skills/conflux-autonomy` | `.agents/skills/autonomy/` |
+| `~/.gemini/config/skills/conflux-dispatch` | `.agents/skills/dispatch/` |
+| `~/.gemini/config/skills/conflux-autonomy` | `.agents/skills/autonomy/` |
 | `~/.claude/skills/conflux-dispatch` | `.agents/skills/dispatch/` |
 | `~/.claude/skills/conflux-autonomy` | `.agents/skills/autonomy/` |
 
@@ -100,7 +102,7 @@ conflux usage
 
 | 角色 | 职责与约束 |
 | --- | --- |
-| 协调者（AGY / Orca 内 Gemini） | 负责日常需求对话、打磨期协调及只读语义审查。审查派单受 5h 滚动限额约束。冻结后一步全交接给 Codex。 |
+| 协调者（AGY / Orca 内 Gemini） | 负责日常需求对话、打磨期协调。显式指定的 AGY 审查派单受 5h 滚动限额约束。冻结后一步全交接给 Codex。 |
 | 执行期协调者（Codex） | 负责定契约、做决策和验收。可读 ≤6 个已知文件或执行单条轻量只读检查。联网、扫仓或全量测试先派 DSH。250K 软提示后优先在阶段收口交接。拟派 AGY 前，当前窗口的计数须满足 `2 × (AGY + 1) < Codex`。 |
 | DSH（DeepSeek Harness） | 做只读调研和客观验收。冻结后也可在干净工作区做小范围机械改动，并附 `git status`。只给一次机会，证据不足或失败即转 Codex。 |
 | Codex | 承担主要实施，包括语义设计、多文件改造、文案、演示文稿和科研。 |
@@ -113,8 +115,8 @@ conflux usage
 冻结需要四项齐备：含依赖关系和工作区的任务图、由协调者持有的验收标准、执行安全红线、按共用规则执行的 Claude 点名授权策略。冻结确认单须写明小修、中等或发版档位，冻结后协调者不得自行降档。涉及不可逆外写（push/PR/发版等）、权限与安全边界、付费闸门或核心规则大改时至少为中等，不得归为小修或跳过独立审查。实际发版须走发版档。小修仍须经 DSH 初筛，不安排独立审查须在冻结确认单写明原因。中等包含实施与一次独立语义审查，实施者自检与实测均通过后可并行派发 DSH 初筛与审查，初筛转红则审查作废。发版走全流程。
 
 先判熔断。触及返工熔断条件时立即 `gate-create` 停机，不自动升级派单。熔断条件包括触及红线、同一指纹连续 2 次未消、已修指纹复现、旧指纹连续 2 轮未净减少、用尽总返工预算仍未通过。
-中等及以上未触发熔断时，默认由 AGY 只读语义审查（仅用 `read_file`，禁止 `write_file`，每次最多 1 次 shell 触发用于发送 `worker_done`）。须同时满足 `conflux usage` 返回 `agy_allowed_next: true` 且计入候选后 `2 × AGY_calls < Codex_calls`。任一额度条件不满足时回退独立新上下文 Codex，记录回退原因。新 5h 窗口冷启动时，`codex_calls < 3` 自动回退独立新上下文 Codex 并记录原因。`codex_calls >= 3` 时，在上述配比条件满足后恢复优先派 AGY。AGY 给出 `REQUEST_CHANGES` 且需复核时，可派独立新上下文 Codex 复核，仍先判熔断。用户本轮显式点名 Claude 时按自主推进 Skill 的授权规则执行。
-串行派 AGY 时，在审查单内联同一快照的 DSH 实测证据和改动清单。AGY / Claude 的只读审查单禁止传 `/tmp` 或工作区外证据路径。并行审查结论暂定，协调者核对同一快照的 DSH 回执后方可验收；DSH 缺证据或转红均不得验收，转红时该审查作废。
+中等及以上未触发熔断时，默认由独立新上下文 Codex 做只读语义审查，实行审写分离。用户显式指定 Antigravity 时，`conflux dispatch --agent antigravity` 仍须通过 5h 配比硬门禁：`agy_allowed_next: true` 且计入候选后 `2 × AGY_calls < Codex_calls`。用户本轮点名 Claude 时按自主推进 Skill 的授权规则执行。
+串行审查时，在审查单内联同一快照的 DSH 实测证据和改动清单。AGY / Claude 的只读审查单禁止传 `/tmp` 或工作区外证据路径。并行审查结论暂定，协调者核对同一快照的 DSH 回执后方可验收；DSH 缺证据或转红均不得验收，转红时该审查作废。
 审查核对多退出路径与异步竞态的状态顺序、外部输入（含 JSON `null`）与类型边界，以及跨 2 处及以上文档与代码的规则一致性。AGY 一律以内联 `worker_done` 回报交付（≤10 行），由协调者按需保存详情。其他模型结论 ≤10 行时内联，>10 行时落文件，回报仅附摘要和路径。DSH 初筛文件保存实测输出。
 
 具体要求见[审查清单](.agents/skills/autonomy/references/review-checklists.md)。
@@ -147,7 +149,7 @@ conflux dispatch --agent codex --profile default --model default --cwd . -- \
 - `--model` 必填，和 `--agent`、`--profile` 一起精确匹配策略。匹配到 `model: default` 时，Conflux 省略传给 Orca 的 `--model`，由客户端选用默认模型。
 - 付费路由须传 `--authorize-paid <reason>`，理由不能为空白。AGY 派单还要求账本并接受配比检查。
 - `--cwd` 必须是已有目录，它设定 Orca 子进程的工作目录。工作区由 `--worktree` 等 Orca 参数指定。分隔符 `--` 后禁止出现 `--agent`、`--model`、`--profile`、`--cwd`，包括等号写法。准入检查不通过时返回退出码 2，不调用 Orca。
-- Orca 托管会话或终端内省略 `--from`，由 Orca 自动识别调用方，靠原生 `worker_done` 唤醒。原生外部客户端必须在分隔符之后显式传专用 `--from <handle>`。
+- Orca 托管会话或终端内省略 `--from`，由 Orca 自动识别调用方，靠原生 `worker_done` 唤醒。原生外部客户端必须在分隔符之后显式传专用 `--from <handle>`。未传入该参数且 Orca 失败并报告 `no_active_sender_terminal` 时，Conflux 在 stderr 追加锚点设置指引。
 - 启用账本时用 `--json` 取得回执。仅当 Orca 退出码为 0 且回执包含有效 `dispatchId` 时才记账，同一个 ID 在全账本只记一次。
 
 ### `conflux usage` · 查看窗口内用量
@@ -169,7 +171,7 @@ conflux usage
 
 例如，窗口内有 3 次 Codex 派单、0 次 AGY 派单时，`agy_allowed_next` 为 `true`。实际订阅额度以服务商显示为准。
 
-`conflux usage --session <id>` 接受非空白会话 ID。读取 AGY 日志时额外返回 `session` 和 `session_context_tokens`（未知 ID 为 0），仅按该会话判断交接。省略 `--session` 时沿用最大上下文 `max_turn_context_tokens`。适用的上下文达到 `250000` 时返回 `handoff_recommended: true` 并向 stderr 输出软提示。未读取 AGY 日志时省略 `agy_coordinator`。
+`conflux usage --session <id>` 接受非空白会话 ID。读取 AGY 日志时额外返回 `session` 和 `session_context_tokens`（未知 ID 为 0），仅按该会话判断交接。省略 `--session` 时沿用最大上下文 `max_turn_context_tokens`。适用的上下文达到 `250000` 时返回 `handoff_recommended: true` 并向 stderr 输出软提示。窗口内按会话统计 `cache_drops`。五小时输入加输出达到 `3000000` 时返回 `high_burn_warning: true` 并向 stderr 输出软告警。未读取 AGY 日志时省略 `agy_coordinator`。
 
 ### `conflux wait` · 从原生客户端等待 Orca 派单
 
@@ -226,7 +228,7 @@ conflux handoff verify --dir handoffs --file handoff.md
 
 | 术语 | 含义 |
 | --- | --- |
-| AGY / Codex / DSH | Antigravity 负责打磨期协调和只读评审，Codex 负责执行期协调或实施，DeepSeek Harness 负责调研与客观验收。 |
+| AGY / Codex / DSH | Antigravity 负责打磨期协调，Codex 负责执行期协调、实施或独立审查，DeepSeek Harness 负责调研与客观验收。 |
 | 五小时滚动窗口 | 从查询时间往前推五小时，左端点排除，右端点包含。 |
 | `dispatchId` | Orca 派单回执中的唯一标识，用于账本去重和对照执行结果。 |
 | `handoff` / `Next` | 记录跨会话接手信息的文件 / 接手后的具体下一步。 |

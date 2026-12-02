@@ -203,7 +203,7 @@ print(json.dumps({"dispatchId": "c4"}))
             os.utime(path, (1, 1))
         self.assertEqual(self.usage("--agy-brain-dir", str(brain))["agy_coordinator"],
                          dict(sessions=2, turns=3, input_tokens=130, cache_read_tokens=6,
-                              output_tokens=9, total_tokens=145, max_turn_context_tokens=22,
+                              output_tokens=9, cache_drops=0, total_tokens=145, max_turn_context_tokens=22,
                               cache_hit_ratio=round(6 / 136, 4), non_cache_tokens=139, session_contexts={"one": 12, "two": 22}))
 
     def test_agy_usage_merges_resolved_paths_and_warns_at_threshold(self):
@@ -224,7 +224,7 @@ print(json.dumps({"dispatchId": "c4"}))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 expected = dict(sessions=2, turns=2, input_tokens=context + 3,
                                 cache_read_tokens=4, output_tokens=6,
-                                total_tokens=context + 13, max_turn_context_tokens=context,
+                                cache_drops=0, total_tokens=context + 13, max_turn_context_tokens=context,
                                 cache_hit_ratio=round(4 / (context + 7), 4), non_cache_tokens=context + 9, session_contexts={"session": context})
                 if context == 250000:
                     expected["handoff_recommended"] = True
@@ -238,8 +238,40 @@ print(json.dumps({"dispatchId": "c4"}))
         self.assertNotIn("agy_coordinator", self.usage())
         self.assertEqual(self.usage("--agy-brain-dir", str(self.root / "missing"))["agy_coordinator"],
                          dict(sessions=0, turns=0, input_tokens=0, cache_read_tokens=0,
-                              output_tokens=0, total_tokens=0, max_turn_context_tokens=0,
+                              output_tokens=0, cache_drops=0, total_tokens=0, max_turn_context_tokens=0,
                               cache_hit_ratio=0.0, non_cache_tokens=0, session_contexts={}))
+
+    def test_cache_drops_use_chronological_session_windows(self):
+        brain = self.root / "brain"
+        for session, turns in {
+            "first": [(4, 15001, 9999), (1, 20000, 0), (2, 15001, 0), (3, 20000, 0),
+                      (5, 12500, 12500), (6, 15000, 0), (7, 25000, 0), (8, 15001, 12500), (9, 15001, 0), (10, 25000, 0)],
+            "second": [(11, 15001, 0)],
+        }.items():
+            path = brain / session / ".system_generated/logs/transcript.jsonl"
+            path.parent.mkdir(parents=True)
+            path.write_text("\n".join(json.dumps(dict(
+                type="PLANNER_RESPONSE", created_at=f"2026-11-26T09:00:{second:02}Z",
+                input_tokens=inputs, cache_read_tokens=cache, output_tokens=0))
+                for second, inputs, cache in turns))
+        self.assertEqual(self.usage("--agy-brain-dir", str(brain))["agy_coordinator"]["cache_drops"], 1)
+
+    def test_high_burn_warning_includes_input_and_output(self):
+        brain = self.root / "brain"
+        path = brain / "session/.system_generated/logs/transcript.jsonl"
+        path.parent.mkdir(parents=True)
+        for total in (2999999, 3000000):
+            path.write_text(json.dumps(dict(type="PLANNER_RESPONSE", created_at=NOW,
+                input_tokens=0, cache_read_tokens=0, output_tokens=total)))
+            result = self.run_cli("usage", "--agy-brain-dir", str(brain))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            agy = json.loads(result.stdout)["agy_coordinator"]
+            if total == 3000000:
+                self.assertIs(agy["high_burn_warning"], True)
+                self.assertIn("3000000", result.stderr)
+            else:
+                self.assertNotIn("high_burn_warning", agy)
+                self.assertEqual(result.stderr, "")
 
     def test_strict_ratio_and_other_agents(self):
         self.assertEqual(self.dispatch("antigravity", "a").returncode, 2)

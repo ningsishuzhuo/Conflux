@@ -13,7 +13,11 @@ Conflux 是 MIT 许可的开源项目，由 Orca 原生执行底座、Python 标
 | DSH（低成本） | 纯只读调研、确定性验收跑腿和小范围机械改动直接路由，无需事前核算净收益。仅一次机会，含糊或失败转 Codex；机械改动须附 `git status`，工作区脏时转 Codex。叶节点禁止再派生。默认不保留终端，按需显式透传 Orca 原生 `--keep-open`，无需专用适配器。 |
 | Claude Code（额外按需付费） | 默认拒绝。本轮明确点名且意图清晰即授权本次付费派单，仍须记账。AGY 主动提议或表意模糊时经 gate 确认。 |
 
-UTC 滚动窗口为 `now − 5h < ts ≤ now`。只计首次取得唯一 `dispatchId` 的成功派单，失败、取消和结果未知均不计。DSH 与 Claude 仅记审计，均不进入 `AGY:Codex` 分子或分母。拟派 Antigravity Worker 时，若 `Codex_calls == 0` 则拒绝，否则加入候选后须满足 `2 × AGY_calls < Codex_calls`。该比例是 Conflux 派单代理指标。服务商配额与 Codex JSONL token 旁证分别展示。
+UTC 滚动窗口为 `now − 5h < ts ≤ now`。只计首次取得唯一 `dispatchId` 的成功派单，失败、取消和结果未知均不计。DSH 与 Claude 仅记审计，均不进入 `AGY:Codex` 分子或分母。拟派 Antigravity Worker 时，若 `Codex_calls == 0` 则拒绝，否则加入候选后须满足 `2 × AGY_calls < Codex_calls`。该比例是 Conflux 派单代理指标。服务商配额与 Codex JSONL token 旁证分别展示。AGY 协调用量另按会话和时间顺序统计缓存骤降，并在五小时输入加输出达到 300 万时发出软告警。
+
+中等及以上未触发熔断时，默认由独立新上下文 Codex 做只读语义审查，实行审写分离。用户显式指定 Antigravity 时，`conflux dispatch --agent antigravity` 仍须通过 5h 配比硬门禁：`agy_allowed_next: true` 且计入候选后 `2 × AGY_calls < Codex_calls`。用户本轮点名 Claude 时按自主推进 Skill 的授权规则执行。
+
+Unix 安装器管理九条软链，包括 Antigravity Desktop 的两条 `~/.gemini/config/skills/` 技能目录软链。只读检查拒绝失效或指向仓库外副本的软链。Orca 托管会话可省略 `--from`，外部客户端使用专用锚点，派单失败的特定 Orca 诊断由 CLI 补充指引。
 
 ## 派单与交接
 

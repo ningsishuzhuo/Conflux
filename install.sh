@@ -34,7 +34,7 @@ check_link() {
     "$python" -c 'import os, sys
 dest, target = sys.argv[1:]
 sys.exit(not (os.path.exists(dest) and os.path.realpath(dest) == os.path.realpath(target)))
-' "$dest" "$target" || { echo "符号链接失效或指向其他位置: $dest" >&2; exit 1; }
+' "$dest" "$target" || { printf "%s\n" "符号链接失效或指向其他位置: $dest" "移除冲突软链后重跑 ./install.sh。" >&2; exit 1; }
   elif [ -e "$dest" ]; then
     echo "目标已存在且不是符号链接: $dest" >&2; exit 1
   elif $check_only; then
@@ -54,6 +54,8 @@ manage_links() {
   "$1" "$autonomy_link" "$root/.agents/skills/autonomy"
   "$1" "$gemini_skill_link" "$root/.agents/skills/dispatch"
   "$1" "$gemini_autonomy_link" "$root/.agents/skills/autonomy"
+  "$1" "$HOME/.gemini/config/skills/conflux-dispatch" "$root/.agents/skills/dispatch"
+  "$1" "$HOME/.gemini/config/skills/conflux-autonomy" "$root/.agents/skills/autonomy"
   "$1" "$claude_skill_link" "$root/.agents/skills/dispatch"
   "$1" "$claude_autonomy_link" "$root/.agents/skills/autonomy"
 }
@@ -68,7 +70,7 @@ fi
 if $dry_run; then
   echo '试运行：检查通过，不写入文件。'
 else
-  mkdir -p "$HOME/.config/conflux" "$HOME/.local/state/conflux" "$HOME/.local/bin" "$HOME/.agents/skills" "$HOME/.gemini/skills" "$HOME/.claude/skills"
+  mkdir -p "$HOME/.config/conflux" "$HOME/.local/state/conflux" "$HOME/.local/bin" "$HOME/.agents/skills" "$HOME/.gemini/skills" "$HOME/.gemini/config/skills" "$HOME/.claude/skills"
   policy="$HOME/.config/conflux/policy.json"
   if [ ! -e "$policy" ] && [ ! -L "$policy" ]; then
     (set -C; sed 's/"example"/"default"/g' "$root/policy.json" > "$policy")
