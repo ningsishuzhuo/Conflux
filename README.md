@@ -3,7 +3,7 @@
 [![Tests](https://github.com/ningsishuzhuo/Conflux/actions/workflows/test.yml/badge.svg)](https://github.com/ningsishuzhuo/Conflux/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**状态：Alpha，当前版本 v0.5.1，接口可能调整。**
+**状态：Alpha，当前版本 v0.5.2，接口可能调整。**
 
 Conflux 是一个采用 MIT 许可的开源协作工具，由仅依赖 Python 标准库的轻量命令行工具（CLI）、共用协作规则和按需加载的技能组成。协调者可以用它控制 Antigravity（AGY）在五小时滚动窗口内的派单量，防止误用付费模型，并把已验收的任务交给新会话继续推进。Conflux 检查派单、记录成功回执和核验交接文件，任务执行与会话生命周期由 [Orca](https://github.com/stablyai/orca) 负责。
 
@@ -24,17 +24,20 @@ git clone https://github.com/ningsishuzhuo/Conflux.git
 cd Conflux
 ./install.sh --dry-run
 ./install.sh
+./install.sh --check
 ```
 
-`--dry-run` 只检查依赖和软链冲突，不写文件。临时测试时可用 `--skip-orca-check` 跳过安装阶段的 Orca 检查，实际派单仍需要 Orca。
+`--dry-run` 只检查依赖和软链冲突，不写文件。临时测试时可用 `--skip-orca-check` 跳过安装阶段的 Orca 检查，实际派单仍需要 Orca。`--check` 验证五个软链是否正确，无需写入。
 
-安装脚本创建账本目录 `~/.local/state/conflux/`，并建立三个软链。软链直接指向克隆目录，请保留克隆目录及其位置。
+安装脚本创建账本目录 `~/.local/state/conflux/`，并建立五个软链。软链直接指向克隆目录，请保留克隆目录及其位置。
 
 | 软链 | 仓库内目标 |
 | --- | --- |
 | `~/.local/bin/conflux` | `bin/conflux` |
 | `~/.agents/skills/conflux-dispatch` | `.agents/skills/dispatch/` |
 | `~/.agents/skills/conflux-autonomy` | `.agents/skills/autonomy/` |
+| `~/.gemini/skills/conflux-dispatch` | `.agents/skills/dispatch/` |
+| `~/.gemini/skills/conflux-autonomy` | `.agents/skills/autonomy/` |
 
 如果终端找不到 `conflux`，把下面的 `export` 行加入 `~/.zshrc` 或 `~/.bashrc`，重开终端后运行 `conflux usage` 验证。
 
@@ -55,7 +58,7 @@ conflux usage
 
 - `CONFLUX_POLICY` 指定策略文件，默认 `~/.config/conflux/policy.json`。
 - `CONFLUX_LEDGER` 指定账本文件，默认 `~/.local/state/conflux/ledger.jsonl`。
-- `CONFLUX_AGY_BRAIN_DIR` 指定 AGY 会话日志根目录。未设置或为空时入口尝试 `~/.gemini/antigravity-cli/brain`，目录存在时才自动启用。
+- `CONFLUX_AGY_BRAIN_DIR` 指定 AGY 会话日志根目录，多个目录用系统路径分隔符分隔（macOS 为 `:`）。未设置或为空时会自动发现存在的 CLI 目录 `~/.gemini/antigravity-cli/brain` 和 Desktop 目录 `~/.gemini/antigravity/brain`。
 
 <details>
 <summary>原生 Windows</summary>
@@ -95,7 +98,7 @@ conflux usage
 
 | 角色 | 职责与约束 |
 | --- | --- |
-| AGY（Antigravity） | 负责定契约、做决策和验收。联网检索、扫仓、读至少两个业务文件或运行业务命令时，首步交给 DeepSeek Harness（DSH）。拟派 AGY 前，当前窗口的计数须满足 `2 × (AGY + 1) < Codex`。 |
+| 协调者（Codex 或 AGY） | 负责定契约、做决策和验收。可直接用 `read_file` 读取 ≤3 个已知文件。联网检索、扫仓、读 ≥4 个业务文件或运行业务命令时，首步交给 DeepSeek Harness（DSH）。拟派 AGY 前，当前窗口的计数须满足 `2 × (AGY + 1) < Codex`。 |
 | DSH（DeepSeek Harness） | 做只读调研和客观验收。冻结后也可在干净工作区做小范围机械改动，并附 `git status`。只给一次机会，证据不足或失败即转 Codex。 |
 | Codex | 承担主要实施，包括语义设计、多文件改造、文案、演示文稿和科研。 |
 | Claude | 用于定点审查或重大裁决，默认拒绝。本轮明确点名 Claude、Claude Code 或 cc 且意图清晰时免二次确认，仍通过 `--authorize-paid` 记账。协调者主动提议或意图模糊时走 Orca 确认门。 |
@@ -151,7 +154,7 @@ conflux usage
 | `agy_calls`、`codex_calls`、`other_calls` | 按代理归类的派单数。 |
 | `agy_allowed_next` | 当前账本可见记录是否允许下一次 AGY 派单。 |
 | `paid_calls`、`total_dispatches` | 付费派单数和全部派单数。 |
-| `agy_coordinator` | 启用 AGY 日志读取时，额外展示协调会话数、轮次、各类 token 计数及最新轮次的最大上下文 token 数。 |
+| `agy_coordinator` | 启用 AGY 日志读取时，额外展示协调会话数、轮次、各类 token 计数及最新轮次的最大上下文 token 数，达到 `80000` 时 `handoff_recommended` 为 `true`。 |
 | `codex_tokens` | 显式提供 `--codex-jsonl <path>` 时，展示该会话的窗口 token 用量或统计状态。 |
 
 例如，窗口内有 3 次 Codex 派单、0 次 AGY 派单时，`agy_allowed_next` 为 `true`。实际订阅额度以服务商显示为准。
@@ -166,13 +169,13 @@ conflux usage
    orca terminal create --worktree "path:<dir>" --title "conflux-coord" --environment local --json
    ```
 
-2. 派单时在分隔符之后显式传专用 `--from <handle>`，并使用 `--worktree "path:<dir>" --environment local --json`。把派单回执的 `dispatchId` 存为 `DISPATCH`，在后台等待。
+2. 派单时在分隔符 `--` 之后显式传专用 `--from <handle>`，并使用 `--worktree "path:<dir>" --environment local --json`。把派单回执的 `dispatchId` 存为 `DISPATCH`，在独立的后台任务中运行以下命令。多份派单复用同一个 `conflux-coord` 锚点。
 
    ```sh
-   conflux wait --dispatch "$DISPATCH" --environment local --json &
+   conflux wait --dispatch "$DISPATCH" --environment local --json
    ```
 
-3. 收尾先对每个已结算的 Dispatch 执行 `orca orchestration worker-release --dispatch "$DISPATCH" --environment local --json`，再执行 `orca terminal close --terminal <handle> --environment local --json`。异常中断时按 `conflux-coord` 标题找到本次专用锚点，核对对应派单后按同一顺序手动清理。
+3. 收尾先对所有 Dispatch 执行 `orca orchestration worker-release --dispatch "$DISPATCH" --environment local --json`，再执行 `orca terminal close --terminal <handle> --environment local --json`。异常中断时按 `conflux-coord` 标题找到本次专用锚点，核对对应派单后按同一顺序手动清理。
 
 原生客户端的派单 spec 须要求 worker 遇阻时带原因发送 `worker_done`，禁止调用 `ask`。`wait` 只读查询派单和邮箱，发现已有待答问题时返回 `3`。移交控制权前先执行 `worker-release`，如交接时仍未释放，在 handoff 的 `Next` 写明归属和释放责任。
 
@@ -205,13 +208,13 @@ conflux handoff verify --dir handoffs --file handoff.md
 
 ### conflux evolve
 
-在冻结执行期因 gate 停机或进入第 3 次返工时，用 `conflux evolve record` 记录事件。用 `conflux evolve list --status open` 查看待审提案，人工审阅后用 `conflux evolve resolve` 登记结论。参数和触发条件见 [CLI 契约](docs/cli-contract.md#evolve)。
+在冻结执行期因 gate 停机或进入第 3 次返工时，用 `conflux evolve record` 记录事件。上下文超限未交接、反复重试或等待超时等持续消耗用 `--category friction` 记录。打磨期仅在会话收尾且经用户明确确认后记录。`conflux evolve list --status open` 查看待审提案，人工审阅后用 `conflux evolve resolve` 登记结论。参数和触发条件见 [CLI 契约](docs/cli-contract.md#evolve)。
 
 ## 术语速查
 
 | 术语 | 含义 |
 | --- | --- |
-| AGY / DSH | Antigravity 协调角色 / DeepSeek Harness 调研与验收角色。 |
+| AGY / Codex / DSH | Antigravity 可负责协调，Codex 可负责协调或实施，DeepSeek Harness 负责调研与客观验收。 |
 | 五小时滚动窗口 | 从查询时间往前推五小时，左端点排除，右端点包含。 |
 | `dispatchId` | Orca 派单回执中的唯一标识，用于账本去重和对照执行结果。 |
 | `handoff` / `Next` | 记录跨会话接手信息的文件 / 接手后的具体下一步。 |
@@ -251,5 +254,6 @@ python3 -m unittest discover -s tests -v
 - **v0.4.0** 支持记录冻结执行中的停机与返工，并集中审阅改进提案。
 - **v0.5.0** 改善交接报错提示和文档，完善自主推进的验收门禁与返工上限，让汇报更易读，并补充防止终端首次启动卡住的规则。
 - **v0.5.1** 新增仅依赖 Python 标准库的只读命令 `conflux wait`，并补充与 AGY 等原生客户端双端互通的 Skill 分流约定。
+- **v0.5.2** 新增覆盖 CLI 与 Desktop 的 `conflux usage` 和 80K 告警；`conflux wait` 支持快速失败及 Claude 400/401/403 降级；安装器新增 `install.sh --check` 和 `~/.gemini/skills/` 软链接管理；`conflux evolve` 新增 `friction` 类别；统一 Codex 与 AGY 协调者约定，允许直接读取至多 3 个已知文件。
 
 项目采用 [MIT License](LICENSE)。

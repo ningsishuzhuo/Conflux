@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -60,8 +61,79 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.run_install('--dry-run').returncode, 0)
         self.assertEqual(list(self.home.iterdir()), [])
 
+    def test_check_accepts_direct_and_chained_links(self):
+        self.assertEqual(self.run_install().returncode, 0)
+        result = self.run_install("--check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        for name in ("dispatch", "autonomy"):
+            path = self.home / ".gemini/skills" / f"conflux-{name}"
+            self.assertTrue(path.is_symlink())
+            self.assertEqual(path.resolve(), ROOT / ".agents/skills" / name)
+            path.unlink()
+            path.symlink_to(f"../../.agents/skills/conflux-{name}")
+        for args in (("--check",), ()):
+            result = self.run_install(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(path.readlink(), Path("../../.agents/skills/conflux-autonomy"))
+
+    def test_check_rejects_missing_drifted_and_copied_skill_without_writes(self):
+        def snapshot(home):
+            entries = {}
+            for path in (home, *home.rglob("*")):
+                metadata = path.lstat()
+                # Resolving links and traversing directories can update access time.
+                payload = (path.readlink() if path.is_symlink()
+                           else path.read_bytes() if path.is_file() else None)
+                entries[path] = (metadata[:7], metadata.st_mtime_ns, metadata.st_ctime_ns, payload)
+            return entries
+
+        for kind in ("missing", "drifted", "directory", "broken"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as home, \
+                    patch.dict(self.env, HOME=home):
+                installed = self.run_install()
+                self.assertEqual(installed.returncode, 0, installed.stderr)
+                path = Path(home) / ".gemini/skills/conflux-dispatch"
+                path.unlink()
+                if kind == "drifted":
+                    path.symlink_to(ROOT / ".agents/skills/autonomy")
+                elif kind == "directory":
+                    path.mkdir()
+                    (path / "SKILL.md").write_bytes((ROOT / ".agents/skills/dispatch/SKILL.md").read_bytes())
+                elif kind == "broken":
+                    path.symlink_to(Path(home) / "missing")
+                before = snapshot(Path(home))
+                result = self.run_install("--check")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(str(path), result.stderr)
+                self.assertEqual(snapshot(Path(home)), before)
+
+    def test_python_version_gate_and_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            shim = Path(directory)
+            (shim / "dirname").symlink_to("/usr/bin/dirname")
+            old_python = shim / "python3"
+            old_python.write_text("#!/bin/sh\nexit 1\n")
+            old_python.chmod(0o755)
+            with patch.dict(self.env, PATH=directory):
+                result = self.run_install("--dry-run")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "需要 Python 3.10 或更新版本。\n")
+                (shim / "python3.12").symlink_to(sys.executable)
+                for bare_present in (True, False):
+                    with self.subTest(bare_present=bare_present):
+                        if not bare_present:
+                            old_python.unlink()
+                        result = self.run_install("--dry-run")
+                        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_check_on_empty_home_writes_nothing(self):
+        self.assertNotEqual(self.run_install("--check").returncode, 0)
+        self.assertEqual(list(self.home.iterdir()), [])
+
     def test_conflicts_are_preserved(self):
-        for relative in ('.local/bin/conflux', '.agents/skills/conflux-dispatch', '.agents/skills/conflux-autonomy'):
+        for relative in ('.local/bin/conflux', '.agents/skills/conflux-dispatch', '.agents/skills/conflux-autonomy',
+                         '.gemini/skills/conflux-dispatch', '.gemini/skills/conflux-autonomy'):
             for kind in ('file', 'link'):
                 with self.subTest(relative=relative, kind=kind), tempfile.TemporaryDirectory() as tmp:
                     self.env['HOME'] = tmp

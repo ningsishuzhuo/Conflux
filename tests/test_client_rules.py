@@ -57,8 +57,12 @@ class ClientRulesTests(unittest.TestCase):
 
     def test_global_boundaries_have_one_source(self):
         content = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-        for term in ("不分冻结前后", "联网检索", "≥2", "跑业务命令", "首步一律派 DSH"):
+        for term in ("不分冻结前后", "联网检索", "读 ≥4 业务文件", "跑业务命令", "首步一律派 DSH"):
             self.assertIn(term, content.splitlines()[0])
+        self.assertIn("协调者全局反越权红线（不分冻结前后，Codex/AGY 通用）",
+                      content.splitlines()[0])
+        self.assertIn("直接用 `read_file` 读取 ≤3 个已知文件", content.splitlines()[0])
+        self.assertIn("协调者（Codex 或 AGY）", content)
         for term in ("硬隔离", "辅助检测", "软约束", "-s read-only -a never",
                      "间接写", "免二次确认", "--authorize-paid"):
             self.assertIn(term, content)
@@ -130,3 +134,21 @@ class ClientRulesTests(unittest.TestCase):
                     self.assertIn("异常中断时按 `conflux-coord` 标题", content)
                 self.assertNotRegex(content, r"\$\{?ORCA_(?:SESSION|TERMINAL_HANDLE)\b")
                 self.assertNotRegex(content, r"原生(?:外部)?客户端(?:(?!\n\s*\n)[\s\S])*?省略\s*`?--from\b")
+
+    def test_readme_matches_install_and_coordination_contract(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for term in ("≤3", "≥4", ".gemini/skills/conflux-dispatch",
+                     ".gemini/skills/conflux-autonomy", "./install.sh --check",
+                     "~/.gemini/antigravity/brain", "路径分隔符",
+                     "handoff_recommended", "80000", "friction"):
+            self.assertIn(term, readme)
+        self.assertNotIn("/compact", readme)
+        for name in (SKILL, "README.md"):
+            content = (ROOT / name).read_text(encoding="utf-8")
+            self.assertNotRegex(content, r"(?m)conflux wait[^\n]*\s&\s*$")
+
+    def test_paid_gate_and_polishing_friction(self):
+        agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("协调者主动提议或表意模糊时经 gate 确认。", agents)
+        dispatch = (ROOT / SKILL).read_text(encoding="utf-8")
+        self.assertRegex(dispatch, r"(?m)^- evolve .*打磨期.*friction.*用户.*确认")

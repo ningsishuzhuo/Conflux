@@ -8,7 +8,7 @@ from tempfile import NamedTemporaryFile
 
 from conflux_handoff import exclusive_lock
 
-CATEGORIES = ("routing_miss", "checklist_gap", "edge_case", "rework", "gate_block", "doc_drift")
+CATEGORIES = ("routing_miss", "checklist_gap", "edge_case", "rework", "gate_block", "doc_drift", "friction")
 CLOSED = ("accepted", "rejected", "superseded")
 KEY = ("project", "run_id", "category", "target")
 REQUIRED = (*KEY, "symptom", "root_cause")

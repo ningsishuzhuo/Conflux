@@ -133,6 +133,28 @@ class EvolutionTests(unittest.TestCase):
         self.assertEqual(data["proposals"], [rejected])
         self.assertEqual([event["run_id"] for event in data["events"]], ["r1", "r2"])
 
+    def test_friction_uses_standard_proposal_thresholds(self):
+        self.record(category="invalid", success=False)
+        self.assertEqual(self.listed(), {"events": [], "proposals": []})
+        for target, runs in (
+            ("handoff", [("p", "r1"), ("q", "r1")]),
+            ("retry", [("p", "r1"), ("p", "r2"), ("p", "r3")]),
+        ):
+            with self.subTest(target=target):
+                for project, run in runs[:-1]:
+                    self.assertEqual(self.record(project=project, run=run, category="friction",
+                                                 target=target).strip(), "recorded")
+                self.assertFalse(any(item["target"] == target for item in self.listed()["proposals"]))
+                project, run = runs[-1]
+                self.assertEqual(self.record(project=project, run=run, category="friction",
+                                             target=target).strip(), "recorded")
+                data = self.listed()
+                self.assertEqual([(event["project"], event["run_id"], event["category"])
+                                  for event in data["events"] if event["target"] == target],
+                                 [(project, run, "friction") for project, run in runs])
+                proposal, = [item for item in data["proposals"] if item["target"] == target]
+                self.assertEqual((proposal["category"], proposal["status"]), ("friction", "open"))
+
     def test_same_project_threshold(self):
         self.record()
         self.record(run="r2")

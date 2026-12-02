@@ -126,6 +126,33 @@ sys.exit(int(sys.argv[8]))
                          dict(sessions=2, turns=3, input_tokens=130, cache_read_tokens=6,
                               output_tokens=9, total_tokens=145, max_turn_context_tokens=22))
 
+    def test_agy_usage_merges_resolved_paths_and_warns_at_threshold(self):
+        first, second = self.root / "cli", self.root / "desktop"
+        paths = [brain / "session/.system_generated/logs/transcript.jsonl"
+                 for brain in (first, second)]
+        for path in paths:
+            path.parent.mkdir(parents=True)
+        options = tuple(arg for brain in (first, second, first / ".." / "cli")
+                        for arg in ("--agy-brain-dir", str(brain)))
+        for context in (79999, 80000):
+            with self.subTest(context=context):
+                for path, tokens in zip(paths, (5, context - 2)):
+                    row = dict(type="PLANNER_RESPONSE", created_at=NOW, input_tokens=tokens,
+                               cache_read_tokens=2, output_tokens=3)
+                    path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+                result = self.run_cli("usage", *options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = dict(sessions=2, turns=2, input_tokens=context + 3,
+                                cache_read_tokens=4, output_tokens=6,
+                                total_tokens=context + 13, max_turn_context_tokens=context)
+                if context == 80000:
+                    expected["handoff_recommended"] = True
+                    self.assertEqual(len(result.stderr.splitlines()), 1)
+                    self.assertIn("handoff", result.stderr)
+                else:
+                    self.assertEqual(result.stderr, "")
+                self.assertEqual(json.loads(result.stdout)["agy_coordinator"], expected)
+
     def test_agy_coordinator_missing_directory_reports_zeros(self):
         self.assertNotIn("agy_coordinator", self.usage())
         self.assertEqual(self.usage("--agy-brain-dir", str(self.root / "missing"))["agy_coordinator"],

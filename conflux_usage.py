@@ -86,12 +86,14 @@ def user_path(variable, suffix):
     return Path(os.environ.get(variable) or Path(os.environ["USERPROFILE"]) / suffix)
 
 
-def agy_coordinator(brain_dir, now, prune_old):
+def agy_coordinator(brain_dirs, now, prune_old):
     start = now - timedelta(hours=5)
     fields = ("input_tokens", "cache_read_tokens", "output_tokens")
     result = dict.fromkeys(("sessions", "turns", *fields, "total_tokens",
                             "max_turn_context_tokens"), 0)
-    for path in brain_dir.glob("*/.system_generated/logs/transcript.jsonl"):
+    paths = (path for directory in dict.fromkeys(p.resolve() for p in brain_dirs)
+             for path in directory.glob("*/.system_generated/logs/transcript.jsonl"))
+    for path in paths:
         latest = None
         try:
             if prune_old and path.stat().st_mtime < start.timestamp():
@@ -133,19 +135,24 @@ def usage(argv, ledger=None, windows_wrapper=False):
     parser = argparse.ArgumentParser(prog="conflux.py usage", allow_abbrev=False)
     parser.add_argument("--ledger", required=ledger is None, default=ledger, type=Path)
     parser.add_argument("--codex-jsonl", action="append", type=Path, default=[])
-    parser.add_argument("--agy-brain-dir", type=Path, default=None)
+    parser.add_argument("--agy-brain-dir", action="append", type=Path, default=[])
     parser.add_argument("--now")
     args = parser.parse_args(argv)
     try:
         now = utc(args.now)
         result = window(args.ledger, now)
-        brain_dir = args.agy_brain_dir
-        if windows_wrapper and brain_dir is None:
-            candidate = user_path("CONFLUX_AGY_BRAIN_DIR", ".gemini/antigravity-cli/brain")
-            if candidate.is_dir():
-                brain_dir = candidate
-        if brain_dir is not None:
-            result["agy_coordinator"] = agy_coordinator(brain_dir, now, args.now is None)
+        brain_dirs = args.agy_brain_dir
+        if windows_wrapper and not brain_dirs:
+            override = os.environ.get("CONFLUX_AGY_BRAIN_DIR")
+            candidates = (map(Path, filter(None, override.split(os.pathsep))) if override else
+                          (Path(os.environ["USERPROFILE"]) / ".gemini" / name / "brain"
+                           for name in ("antigravity-cli", "antigravity")))
+            brain_dirs = [path for path in candidates if path.is_dir()]
+        if brain_dirs:
+            agy = result["agy_coordinator"] = agy_coordinator(brain_dirs, now, args.now is None)
+            if agy["max_turn_context_tokens"] >= 80000:
+                agy["handoff_recommended"] = True
+                print("warning: AGY context reached 80000 tokens; handoff recommended", file=sys.stderr)
         if args.codex_jsonl:
             paths = dict.fromkeys(path.resolve() for path in args.codex_jsonl)
             result["codex_tokens"] = [codex_tokens(path, now) for path in paths]

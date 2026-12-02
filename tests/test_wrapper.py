@@ -108,8 +108,9 @@ class WrapperTests(unittest.TestCase):
 
     def test_usage_detects_agy_brain_and_honors_explicit_options(self):
         default = Path(self.env["HOME"]) / ".gemini/antigravity-cli/brain"
+        desktop = Path(self.env["HOME"]) / ".gemini/antigravity/brain"
         override = self.cwd / "brain override"
-        for brain, tokens in ((default, 12), (override, 34)):
+        for brain, tokens in ((default, 12), (desktop, 23), (override, 34)):
             path = brain / "session/.system_generated/logs/transcript.jsonl"
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps(dict(type="PLANNER_RESPONSE", created_at=NOW,
@@ -118,13 +119,17 @@ class WrapperTests(unittest.TestCase):
             self.env.pop("CONFLUX_AGY_BRAIN_DIR", None)
             result = run("usage", "--now", NOW)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)["agy_coordinator"]["input_tokens"], 12)
+            self.assertEqual(json.loads(result.stdout)["agy_coordinator"]["input_tokens"], 35)
             self.env["CONFLUX_AGY_BRAIN_DIR"] = str(override)
             for options, tokens in (((), 34), (("--agy-brain-dir", str(default)), 12),
                                     ((f"--agy-brain-dir={default}",), 12)):
                 result = run("usage", "--now", NOW, *options)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)["agy_coordinator"]["input_tokens"], tokens)
+            self.env["CONFLUX_AGY_BRAIN_DIR"] = os.pathsep.join(map(str, (override, desktop)))
+            result = run("usage", "--now", NOW)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["agy_coordinator"]["input_tokens"], 57)
             self.env["CONFLUX_AGY_BRAIN_DIR"] = str(self.cwd / "missing")
             result = run("usage", "--now", NOW)
             self.assertEqual(result.returncode, 0, result.stderr)

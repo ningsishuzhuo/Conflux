@@ -35,10 +35,16 @@ case "${1-}" in
             options+=(--ledger "${CONFLUX_LEDGER:-$HOME/.local/state/conflux/ledger.jsonl}")
         fi
         if [[ "$command" == usage && "$brain_set" == false ]]; then
-            brain_dir=${CONFLUX_AGY_BRAIN_DIR:-$HOME/.gemini/antigravity-cli/brain}
-            if [[ -d "$brain_dir" ]]; then
-                options+=(--agy-brain-dir "$brain_dir")
+            if [[ -n "${CONFLUX_AGY_BRAIN_DIR:-}" ]]; then
+                IFS=: read -r -d '' -a brain_dirs < <(printf '%s\0' "$CONFLUX_AGY_BRAIN_DIR")
+            else
+                brain_dirs=("$HOME/.gemini/antigravity-cli/brain" "$HOME/.gemini/antigravity/brain")
             fi
+            for brain_dir in "${brain_dirs[@]}"; do
+                if [[ -n "$brain_dir" && -d "$brain_dir" ]]; then
+                    options+=(--agy-brain-dir "$brain_dir")
+                fi
+            done
         fi
         set -- "$command" "${options[@]}" "$@"
         ;;

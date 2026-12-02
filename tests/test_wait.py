@@ -10,6 +10,7 @@ from unittest.mock import patch
 import conflux_wait
 
 
+orca_query = conflux_wait.query
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -26,7 +27,17 @@ def snapshot(status="completed", verdict="exited", outcome="succeeded", **projec
 
 class WaitTests(unittest.TestCase):
     def poll(self, responses, timeout=5, extra=()):
-        with patch("conflux_wait.query", side_effect=responses) as query, \
+        replies = iter(responses)
+
+        def respond(environment, operation, selector, deadline):
+            if operation == "worker-read":
+                return orca_query(environment, operation, selector, deadline)
+            response = next(replies)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        with patch("conflux_wait.query", side_effect=respond) as query, \
                 patch("conflux_wait.time.monotonic", side_effect=range(100)), \
                 patch("conflux_wait.time.sleep"), patch("builtins.print") as output:
             code = conflux_wait.wait(["--dispatch", "ctx_target", "--timeout",
@@ -38,6 +49,47 @@ class WaitTests(unittest.TestCase):
         self.assertEqual((code, result["status"], result["dispatchId"]),
                          (0, "succeeded", "ctx_target"))
         self.assertIn(("--run", "run_target"), query.call_args.args)
+
+    def test_settled_success_ignores_historical_failures(self):
+        for categories in ([], ["failure", "interruption"]):
+            with self.subTest(categories=categories):
+                shown = snapshot(attention={"categories": categories})
+                shown["dispatch"]["failureCount"] = 1
+                shown["worker"]["stage"] = "process_exited"
+                code, result, _ = self.poll([shown, {"messages": []}])
+                self.assertEqual((code, result["status"]), (0, "succeeded"))
+
+    def test_nullable_count_and_nonstructured_options(self):
+        for count, options in ((None, {}), (True, {}), (0, "terminal"),
+                               (0, {"mode": "terminal"}), (0, {"mode": {"mode": "terminal"}})):
+            with self.subTest(count=count, options=options):
+                shown = snapshot("dispatched", "live", "in_progress")
+                shown["dispatch"]["failureCount"] = count
+                shown["worker"].update(stage="process_exited", startOptions=options)
+                responses = [shown, {"messages": []}] * 3 + [snapshot(), {"messages": []}]
+                code, result, query = self.poll(responses, timeout=20)
+                self.assertEqual((code, result["status"]), (0, "succeeded"))
+                self.assertNotIn("worker-read", [call.args[1] for call in query.call_args_list])
+
+    def test_transcript_skips_bad_entries_and_labels_missing_status(self):
+        shown = snapshot("dispatched", "live", "in_progress")
+        shown["worker"]["startOptions"] = {"mode": {"mode": "structured"}}
+        for fields, prefix, expected in (
+            ({"api_error_status": None, "terminal_reason": "api_error"}, [], "api_error:unknown"),
+            ({"terminal_reason": "api_error"}, [], "api_error:unknown"),
+            ({"api_error_status": 400}, [{"blocks": None}, None, {"blocks": [None]}], "api_error:400"),
+            ({"api_error_status": 400, "is_error": False}, [], None),
+        ):
+            with self.subTest(fields=fields):
+                head = {"is_error": True, **fields}
+                block = {"providerFrame": {"payload": {"head": head}}}
+                messages = [*prefix, {"blocks": [block]}]
+                transcript = {"result": {"transcript": {"messages": messages}}}
+                response = subprocess.CompletedProcess([], 0, json.dumps(transcript), "")
+                with patch("conflux_wait.subprocess.run", return_value=response):
+                    code, result, _ = self.poll(
+                        [shown, {"messages": []}, snapshot(), {"messages": []}], timeout=20)
+                self.assertEqual((code, result.get("detail")), (4 if expected else 0, expected))
 
     def test_completed_with_unanswered_question(self):
         question = {"id": "msg_1", "type": "question", "read": 1,
@@ -75,6 +127,64 @@ class WaitTests(unittest.TestCase):
     def test_failure(self):
         failed = snapshot("failed", "exited", "failed")
         self.assertEqual(self.poll([failed, {"messages": []}])[0], 4)
+
+    def test_worker_show_failure_signals_and_pending_precedence(self):
+        for dispatch, worker, categories in (
+            ({"failureCount": 1}, {"lastError": "rejected"}, []),
+            ({"failureCount": 1}, {"stage": "process_exited"}, []),
+            ({"failureCount": 1, "lastFailure": "rejected"}, {}, []),
+            ({}, {}, ["Failure"]),
+            ({}, {}, ["INTERRUPTION"]),
+        ):
+            with self.subTest(dispatch=dispatch, worker=worker, categories=categories):
+                shown = snapshot("dispatched", "live", "in_progress",
+                                 attention={"categories": categories})
+                shown["dispatch"].update(dispatch)
+                shown["worker"].update(worker, startOptions={"mode": {"mode": "structured"}})
+                code, result, query = self.poll([shown, {"messages": []}])
+                self.assertEqual((code, result["status"], query.call_count), (4, "failed", 2))
+                ask = {"id": "msg_pending", "type": "ask", "dispatchId": "ctx_target"}
+                code, result, query = self.poll([shown, {"messages": [ask]}])
+                self.assertEqual((code, result["status"], query.call_count), (3, "pending_ask", 2))
+
+    def test_failure_count_without_corroborating_signal_is_healthy(self):
+        shown = snapshot("dispatched", "live", "in_progress")
+        shown["dispatch"]["failureCount"] = 1
+        self.assertEqual(self.poll([shown, {"messages": []}], timeout=3)[0], 124)
+
+    def test_structured_fatal_transcript(self):
+        shown = snapshot("dispatched", "live", "in_progress")
+        shown["worker"]["startOptions"] = {"mode": {"mode": "structured"}}
+        raw = '{"type":"result","is_error":true,"api_error_status":400,"terminal_reason":"api_error"}'
+        for head in (raw, json.loads(raw)):
+            with self.subTest(head=head):
+                block = {"providerFrame": {"payload": {"head": head}}}
+                transcript = {"result": {"transcript": {"messages": [{"blocks": [block]}]}}}
+                response = subprocess.CompletedProcess([], 0, json.dumps(transcript), "")
+                with patch("conflux_wait.subprocess.run", return_value=response) as run:
+                    code, result, _ = self.poll([shown, {"messages": []}], timeout=10)
+                self.assertEqual((code, result["status"], result["detail"]),
+                                 (4, "failed", "api_error:400"))
+                run.assert_called_once_with(
+                    ["orca", "orchestration", "worker-read", "--environment", "local",
+                     "--dispatch", "ctx_target", "--source", "transcript", "--limit", "10", "--json"],
+                    capture_output=True, text=True, timeout=7,
+                )
+
+    def test_unavailable_transcript_does_not_prevent_success(self):
+        shown = snapshot("dispatched", "live", "in_progress")
+        settled = snapshot()
+        for row in (shown, settled):
+            row["worker"]["startOptions"] = {"mode": {"mode": "structured"}}
+        for response in (subprocess.CompletedProcess([], 1, "", "unknown command"),
+                         subprocess.CompletedProcess([], 0, "not JSON", ""),
+                         subprocess.TimeoutExpired("worker-read", 1)):
+            with self.subTest(response=response):
+                with patch("conflux_wait.subprocess.run", side_effect=[response]) as run:
+                    code, result, _ = self.poll(
+                        [shown, {"messages": []}, settled, {"messages": []}], timeout=20)
+                self.assertEqual((code, result["status"]), (0, "succeeded"))
+                run.assert_called_once()
 
     def test_consecutive_anomalies(self):
         responses = [snapshot(verdict="unverifiable"), {"messages": []},
