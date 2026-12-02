@@ -6,7 +6,8 @@
 - `git push`、PR/Issue（含 `Refs`/`Closes`）、发版等外部写操作，草案须写死唯一默认值与执行归属。未决项禁自行拍板，执行前必二次确认。已明示冻结的默认值仅在参数或目标变化时重批。
 
 ## 单层调度
-- 协调者（Codex 或 AGY）负责契约、决策和验收，单步协调状态可自查。AGY 受 5h 滚动限额约束，适合轻量协调或只读跨模型评审。扁平派单，worker 禁止再派生。
+- Codex 负责日常协调、契约、决策和验收，单步协调状态可自查。AGY 仅担任只读评审，受 5h 滚动限额约束。扁平派单，worker 禁止再派生。
+- 协调上下文 ≥80000 token 或 `handoff_recommended=true` 时，先交接再派单。
 - DSH：可自证的只读调研、查 Skill、冻结验收跑腿，以及冻结后的干净工作区机械改动（附 `git status`）。只给一次机会，缺实测证据、漏项或报无法完成即失败，直转 Codex。
 - Codex 也可在隔离工作区担任主力执行，负责语义设计、多文件改造、文案/PPT 与科研生产。
 - Claude 默认拒绝。用户本轮明确点名 `Claude`、`Claude Code` 或 `cc` 且意图清晰，视为本次显式付费授权，免二次确认，仍用 `conflux dispatch --authorize-paid` 记账。协调者主动提议或表意模糊时经 gate 确认。外部咨询或点名评审意见仅作辅助视角，协调者须独立权衡取舍并说明理由，不盲从亦不故意找茬。
@@ -18,6 +19,6 @@
 3. 软约束：AGY、SSH、WSL 按软约束处理，能隔离时优先硬隔离。
 
 ## 按需入口
-- 派单、查询、交接读 `.agents/skills/dispatch/SKILL.md`。
+- 派单、查询读 `.agents/skills/dispatch/SKILL.md`，交接/发版时再读冷层。
 - 自主推进读 `.agents/skills/autonomy/SKILL.md`，按动作加载其冷层。
 - Run、Task、Worker 生命周期和恢复见 Orca 原生 `orchestration` 指南。

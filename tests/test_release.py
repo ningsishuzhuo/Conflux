@@ -11,7 +11,7 @@ PUBLIC_PATHS = (
     "docs/friction-log.md", "docs/adr",
 )
 PRIVATE_PATTERNS = {
-    "personal path": r"/Users/",
+    "personal path": r"/" r"Users/",
     "private key": r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----",
     "API token": (
         r"\b(?:sk-(?:proj-|ant-api\d+-)?[\w-]{16,}|"
@@ -69,10 +69,10 @@ class ReleaseTests(unittest.TestCase):
 
     def test_research_directory_is_ignored(self):
         rules = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
-        self.assertIn("docs/research/", rules)
+        self.assertIn("docs/" "research" "/", rules)
 
     def test_public_docs_have_no_research_links(self):
-        research_link = r"(?im)(?:\]\(\s*|^\s*\[[^\]]+\]:\s*|href=[\"']|<)[^\s)>]*research/"
+        research_link = r"(?im)(?:\]\(\s*|^\s*\[[^\]]+\]:\s*|href=[\"']|<)[^\s)>]*" r"research" r"/"
         for name in PUBLIC_PATHS:
             root = ROOT / name
             paths = sorted(root.rglob("*.md")) if root.is_dir() else [root]
@@ -80,3 +80,17 @@ class ReleaseTests(unittest.TestCase):
                 if path.suffix == ".md":
                     with self.subTest(path=path.relative_to(ROOT)):
                         self.assertNotRegex(path.read_text(encoding="utf-8"), research_link)
+
+    def test_skill_entry_and_reference_line_limits(self):
+        skills = ROOT / ".agents/skills"
+        for relative, limit in (
+            ("dispatch/SKILL.md", 24),
+            ("autonomy/SKILL.md", 28),
+            ("dispatch/references/release-handoff.md", 50),
+            ("autonomy/references/edge-cases.md", 50),
+            ("autonomy/references/review-checklists.md", 50),
+        ):
+            with self.subTest(path=relative):
+                path = skills / relative
+                self.assertTrue(path.is_file())
+                self.assertLessEqual(len(path.read_text(encoding="utf-8").splitlines()), limit)

@@ -5,6 +5,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ".agents/skills/dispatch/SKILL.md"
+RELEASE = ".agents/skills/dispatch/references/release-handoff.md"
 
 
 class ClientRulesTests(unittest.TestCase):
@@ -25,7 +26,7 @@ class ClientRulesTests(unittest.TestCase):
         path = ROOT / SKILL
         self.assertTrue(path.is_file(), SKILL)
         content = path.read_text(encoding="utf-8")
-        self.assertLessEqual(len(content.splitlines()), 28)
+        self.assertLessEqual(len(content.splitlines()), 24)
         header = re.match(r"\A---\n(.*?)\n---\n", content, re.S)
         self.assertIsNotNone(header)
         self.assertRegex(header[1], r"(?m)^name: conflux-dispatch$")
@@ -58,10 +59,14 @@ class ClientRulesTests(unittest.TestCase):
     def test_semantic_review_tiers_match_readme(self):
         checklist = ".agents/skills/autonomy/references/review-checklists.md"
         common = (
-            "默认", "独立新上下文 Codex", "多退出路径", "异步竞态",
-            "外部输入", "JSON `null`", "类型边界", "跨 2 处及以上",
-            "文档与代码", "不可逆外部写", "权限/安全边界", "付费闸门",
-            "核心规则大改", "免再请示",
+            "小修", "中等", "发版", "冻结后协调者不得自行降档", "初筛转红",
+            "多退出路径", "异步竞态", "JSON `null`", "类型边界",
+            "跨 2 处及以上文档与代码", "禁止 `write_file`", "最多 1 次 shell",
+            "≤10 行", ">10 行", "DSH 初筛文件保存实测输出",
+            "内联同一快照的 DSH 实测证据", "并行审查结论暂定",
+            "DSH 缺证据或转红均不得验收", "AGY 一律以内联 `worker_done` 回报交付（≤10 行）",
+            "不安排独立审查须在冻结确认单写明原因", "实施者自检与实测均通过后",
+            "由协调者按需保存详情",
         )
         fuse_conditions = (
             "触及红线", "同一指纹连续 2 次未消", "已修指纹复现",
@@ -73,18 +78,25 @@ class ClientRulesTests(unittest.TestCase):
         for name in (checklist, "README.md"):
             with self.subTest(name=name):
                 content = (ROOT / name).read_text(encoding="utf-8")
+                self.assertRegex(
+                    content,
+                    r"涉及不可逆外写（push/PR/发版等）、权限与安全边界、付费闸门或核心规则大改"
+                    r"时至少为中等，不得归为小修或跳过独立审查。实际发版须走发版档。",
+                )
                 for term in common:
                     self.assertIn(term, content)
                 self.assertRegex(content, r"先判熔断[^\n]*立即 `gate-create` 停机"
                                  r"[^\n]*不自动升级派单[^\n]*"
                                  + r"[^\n]*".join(fuse_conditions)
-                                 + r"[^\n]*未触发熔断时[^\n]*(?:\n- )?未触发熔断时，仅当 `conflux usage`")
-                self.assertRegex(content, r"Codex 审改 2 轮未触发熔断但仍有残余硬伤"
-                                 r"[^\n]*自动升级只读 AGY")
-                self.assertRegex(content, r"仅当 `conflux usage`.*`agy_allowed_next: true`"
-                                           r".*且.*自动升级只读 AGY.*仅用 `read_file`")
-                self.assertRegex(content, r"`agy_allowed_next: false`.*回退.*独立新上下文 Codex"
-                                           r".*记录回退原因")
+                                 )
+                fuse = content.index("先判熔断")
+                route = content.index("中等及以上未触发熔断时")
+                self.assertLess(fuse, route)
+                self.assertRegex(content, r"默认由 AGY 只读语义审查.*仅用 `read_file`"
+                                           r".*`agy_allowed_next: true`.*2 × AGY_calls < Codex_calls"
+                                           r".*任一额度条件不满足时回退独立新上下文 Codex.*记录回退原因")
+                self.assertRegex(content, r"AGY 给出 `REQUEST_CHANGES` 且需复核时"
+                                           r".*独立新上下文 Codex")
         self.assertLessEqual(len((ROOT / checklist).read_text(encoding="utf-8").splitlines()), 50)
         self.assertIn(f"[审查清单]({checklist})", (ROOT / "README.md").read_text(encoding="utf-8"))
 
@@ -95,7 +107,9 @@ class ClientRulesTests(unittest.TestCase):
         self.assertIn("协调者全局反越权红线（不分冻结前后，Codex/AGY 通用）",
                       content.splitlines()[0])
         self.assertIn("直接用 `read_file` 读取 ≤3 个已知文件", content.splitlines()[0])
-        self.assertIn("协调者（Codex 或 AGY）", content)
+        for term in ("AGY 仅担任只读评审", "≥80000 token", "handoff_recommended=true",
+                     "先交接再派单", "交接/发版时再读冷层"):
+            self.assertIn(term, content)
         for term in ("硬隔离", "辅助检测", "软约束", "-s read-only -a never",
                      "间接写", "免二次确认", "--authorize-paid"):
             self.assertIn(term, content)
@@ -134,6 +148,8 @@ class ClientRulesTests(unittest.TestCase):
             SKILL: (
                 "Orca 托管会话或终端内省略", "--spec-file",
                 "会话 scratch 或临时目录", "禁写入未冻结的业务仓库", "阶段、权限边界",
+            ),
+            RELEASE: (
                 "# <Title>", "ID: <id>", "Run: <run>", "Task: <task>",
                 "Dispatch: <dispatch>", "Next: <next>",
             ),
@@ -149,7 +165,7 @@ class ClientRulesTests(unittest.TestCase):
             for term in terms:
                 with self.subTest(name=name, term=term):
                     self.assertIn(term, content)
-        self.assertNotIn("/compact", content)
+        self.assertNotIn("/" + "compact", content)
 
     def test_native_clients_use_a_dedicated_anchor(self):
         for name in (SKILL, ".agents/skills/autonomy/SKILL.md", "README.md"):
@@ -157,14 +173,11 @@ class ClientRulesTests(unittest.TestCase):
                 content = (ROOT / name).read_text(encoding="utf-8")
                 self.assertIn("显式传专用 `--from <handle>`", content)
                 self.assertIn("conflux wait", content)
-                self.assertRegex(content, r"收尾[^。\n]*worker-release[^。\n]*再[^。\n]*orca terminal close")
                 if name in (SKILL, "README.md"):
                     worktree = '"path:<dir>"' if name == "README.md" else "path:<dir>"
                     self.assertIn(f'orca terminal create --worktree {worktree} --title "conflux-coord" '
                                   '--environment local --json', content)
                     self.assertIn("result.terminal.handle", content)
-                    self.assertIn("orca terminal close --terminal <handle> --environment local --json", content)
-                    self.assertIn("异常中断时按 `conflux-coord` 标题", content)
                 self.assertNotRegex(content, r"\$\{?ORCA_(?:SESSION|TERMINAL_HANDLE)\b")
                 self.assertNotRegex(content, r"原生(?:外部)?客户端(?:(?!\n\s*\n)[\s\S])*?省略\s*`?--from\b")
 
@@ -175,7 +188,7 @@ class ClientRulesTests(unittest.TestCase):
                      "~/.gemini/antigravity/brain", "路径分隔符",
                      "handoff_recommended", "80000", "friction"):
             self.assertIn(term, readme)
-        self.assertNotIn("/compact", readme)
+        self.assertNotIn("/" + "compact", readme)
         for name in (SKILL, "README.md"):
             content = (ROOT / name).read_text(encoding="utf-8")
             self.assertNotRegex(content, r"(?m)conflux wait[^\n]*\s&\s*$")
@@ -183,5 +196,37 @@ class ClientRulesTests(unittest.TestCase):
     def test_paid_gate_and_polishing_friction(self):
         agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("协调者主动提议或表意模糊时经 gate 确认。", agents)
+        release = (ROOT / RELEASE).read_text(encoding="utf-8")
+        self.assertRegex(release, r"(?m)^- evolve .*打磨期.*friction.*用户.*确认")
+
+    def test_dispatch_cold_layer_and_terminal_lifecycle(self):
         dispatch = (ROOT / SKILL).read_text(encoding="utf-8")
-        self.assertRegex(dispatch, r"(?m)^- evolve .*打磨期.*friction.*用户.*确认")
+        cold = ROOT / RELEASE
+        self.assertIn(cold.relative_to((ROOT / SKILL).parent).as_posix(), dispatch)
+        self.assertTrue(cold.is_file())
+        release = cold.read_text(encoding="utf-8")
+        self.assertLessEqual(len(release.splitlines()), 50)
+        for command in ("orca orchestration worker-release", "conflux handoff publish",
+                        "conflux handoff verify", "conflux evolve record",
+                        "conflux evolve list", "conflux evolve resolve"):
+            self.assertIn(command, release)
+            self.assertNotIn(command, dispatch)
+        self.assertNotIn("worker-release", dispatch)
+        self.assertNotIn("收尾先对所有 Dispatch", dispatch)
+        for content in (release, (ROOT / "README.md").read_text(encoding="utf-8")):
+            self.assertRegex(content, r"收尾时先核对[^。\n]*worker-release[^。\n]*再[^。\n]*orca terminal close")
+            self.assertIn("异常中断时按 `conflux-coord` 标题", content)
+        edge = ROOT / ".agents/skills/autonomy/references/edge-cases.md"
+        for content in (release, edge.read_text(encoding="utf-8")):
+            for term in ("约 2 分钟", "提前回收", "保留终端", "worker-read"):
+                self.assertIn(term, content)
+        lifecycle = edge.read_text(encoding="utf-8")
+        for term in ("orca orchestration worker-show --dispatch <id> --full --json",
+                     "observation.agentWait", "worker.stage: input_accepted",
+                     "worker.state", "worker.lastError", "worker.effects"):
+            self.assertIn(term, lifecycle)
+        self.assertRegex(lifecycle, r"observation\.agentWait.*仅人能回答.*立即 `gate-create`"
+                                    r".*协调者向用户确认.*`worker-stop`.*停止自动等待")
+        self.assertRegex(lifecycle, r"已确认运行.*由原生消息唤醒，禁止轮询或重设 timer")
+        self.assertRegex(lifecycle, r"状态不明，当场仅复查一次 .*仍不明即 `gate-create`")
+        self.assertRegex(lifecycle, r"`worker.state` 为 `failed` 且 .*明确证明任务输入未提交")

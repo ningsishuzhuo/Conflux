@@ -82,7 +82,7 @@ conflux usage
 技能为协调者 AI 提供工作流程和命令规范。CLI 执行准入硬校验、成功回执记账和交接核验，日常由 AI 自动调用。
 
 - [`conflux-autonomy`](.agents/skills/autonomy/SKILL.md) 是日常主入口。在对话中触发 `/conflux-autonomy`，或直接用自然语言提出代码、文案、演示文稿或科研需求。协调者 AI 依次推进预检、打磨、冻结、实施与审写分离验收，最后办理交接。
-- [`conflux-dispatch`](.agents/skills/dispatch/SKILL.md) 用于单次派单、查用量和交接。例如，把一项已冻结的测试任务派给 Codex，再核对 Orca 回执。
+- [`conflux-dispatch`](.agents/skills/dispatch/SKILL.md) 用于单次派单和查用量。释放、交接、发版和进化记录按需读 [dispatch 冷层](.agents/skills/dispatch/references/release-handoff.md)。例如，把一项已冻结的测试任务派给 Codex，再核对 Orca 回执。
 
 技能入口位于 `.agents/skills/`，只在相应任务触发时加载。协调者按当前动作加载自主推进技能同级 `references/` 冷层中的场景化验收与异常处理说明。实施或验收派单前读 [审查清单](.agents/skills/autonomy/references/review-checklists.md)，涉及授权门、已覆盖的重试或交接异常时读 [边界情况](.agents/skills/autonomy/references/edge-cases.md)。所需段落无法读取时，停在相关动作并报告。
 
@@ -98,7 +98,7 @@ conflux usage
 
 | 角色 | 职责与约束 |
 | --- | --- |
-| 协调者（Codex 或 AGY） | 负责定契约、做决策和验收。可直接用 `read_file` 读取 ≤3 个已知文件。联网检索、扫仓、读 ≥4 个业务文件或运行业务命令时，首步交给 DeepSeek Harness（DSH）。拟派 AGY 前，当前窗口的计数须满足 `2 × (AGY + 1) < Codex`。 |
+| 协调者（Codex） | 负责定契约、做决策和验收。可直接用 `read_file` 读取 ≤3 个已知文件。联网检索、扫仓、读 ≥4 个业务文件或运行业务命令时，首步交给 DeepSeek Harness（DSH）。协调上下文 ≥80000 token 或 `handoff_recommended=true` 时先交接再派单。拟派 AGY 前，当前窗口的计数须满足 `2 × (AGY + 1) < Codex`。 |
 | DSH（DeepSeek Harness） | 做只读调研和客观验收。冻结后也可在干净工作区做小范围机械改动，并附 `git status`。只给一次机会，证据不足或失败即转 Codex。 |
 | Codex | 承担主要实施，包括语义设计、多文件改造、文案、演示文稿和科研。 |
 | Claude | 用于定点审查或重大裁决，默认拒绝。本轮明确点名 Claude、Claude Code 或 cc 且意图清晰时免二次确认，仍通过 `--authorize-paid` 记账。协调者主动提议或意图模糊时走 Orca 确认门。 |
@@ -107,7 +107,14 @@ conflux usage
 
 打磨期先出草案，协调者保持零状态改动，包括禁止改文件和执行 `git fetch`、`git pull`、`git switch`。用户明确拍板前，只派 DSH 做只读调研，或由用户点名做只读评审。触发自主推进技能或说「按你的下一步来做」仍属于打磨期。
 
-冻结需要四项齐备：含依赖关系和工作区的任务图、由协调者持有的验收标准、执行安全红线、按共用规则执行的 Claude 点名授权策略。契约还须明确是否安排独立语义审查，安排时写明审查人，省略时记录原因。 先判熔断。触及返工熔断条件时立即 `gate-create` 停机，不自动升级派单。熔断条件包括触及红线、同一指纹连续 2 次未消、已修指纹复现、旧指纹连续 2 轮未净减少、用尽总返工预算仍未通过。未触发熔断时，默认派独立新上下文 Codex 做语义审查，显式核查多退出路径与异步竞态的状态顺序、外部输入（含 JSON `null`）与类型边界，以及跨 2 处及以上文档与代码的规则一致性。未触发熔断时，仅当 `conflux usage` 返回 `agy_allowed_next: true`，且触及不可逆外部写、权限/安全边界、付费闸门、核心规则大改，或 Codex 审改 2 轮未触发熔断但仍有残余硬伤（如旧硬伤净减少后暴露下游新错，需进入第 3 轮复审）时，自动升级只读 AGY（仅用 `read_file`，免再请示用户）。`agy_allowed_next: false` 时回退为独立新上下文 Codex，并记录回退原因。具体要求见[审查清单](.agents/skills/autonomy/references/review-checklists.md)。
+冻结需要四项齐备：含依赖关系和工作区的任务图、由协调者持有的验收标准、执行安全红线、按共用规则执行的 Claude 点名授权策略。冻结确认单须写明小修、中等或发版档位，冻结后协调者不得自行降档。涉及不可逆外写（push/PR/发版等）、权限与安全边界、付费闸门或核心规则大改时至少为中等，不得归为小修或跳过独立审查。实际发版须走发版档。小修仍须经 DSH 初筛，不安排独立审查须在冻结确认单写明原因。中等包含实施与一次独立语义审查，实施者自检与实测均通过后可并行派发 DSH 初筛与审查，初筛转红则审查作废。发版走全流程。
+
+先判熔断。触及返工熔断条件时立即 `gate-create` 停机，不自动升级派单。熔断条件包括触及红线、同一指纹连续 2 次未消、已修指纹复现、旧指纹连续 2 轮未净减少、用尽总返工预算仍未通过。
+中等及以上未触发熔断时，默认由 AGY 只读语义审查（仅用 `read_file`，禁止 `write_file`，每次最多 1 次 shell 触发用于发送 `worker_done`）。须同时满足 `conflux usage` 返回 `agy_allowed_next: true` 且计入候选后 `2 × AGY_calls < Codex_calls`。任一额度条件不满足时回退独立新上下文 Codex，记录回退原因。AGY 给出 `REQUEST_CHANGES` 且需复核时，可派独立新上下文 Codex 复核，仍先判熔断。用户本轮显式点名 Claude 时按 AGENTS.md 执行。
+串行派 AGY 时，在审查单内联同一快照的 DSH 实测证据。并行审查结论暂定，协调者核对同一快照的 DSH 回执后方可验收；DSH 缺证据或转红均不得验收，转红时该审查作废。
+审查核对多退出路径与异步竞态的状态顺序、外部输入（含 JSON `null`）与类型边界，以及跨 2 处及以上文档与代码的规则一致性。AGY 一律以内联 `worker_done` 回报交付（≤10 行），由协调者按需保存详情。其他模型结论 ≤10 行时内联，>10 行时落文件，回报仅附摘要和路径。DSH 初筛文件保存实测输出。
+
+具体要求见[审查清单](.agents/skills/autonomy/references/review-checklists.md)。
 
 草案应为 `git push`、拉取请求（PR）、Issue（包括 `Refs` 和 `Closes`）及发版等外部写操作写明唯一默认值和执行者。所有未决项须在冻结前拍板，外部写默认值须经明确确认。已冻结的默认值仅在参数或目标变化时重批。冻结后，执行者按授权范围交付，协调者依据约定证据验收。派单采用单层结构，执行者禁止继续派生执行者。
 
@@ -175,9 +182,9 @@ conflux usage
    conflux wait --dispatch "$DISPATCH" --environment local --json
    ```
 
-3. 收尾先对所有 Dispatch 执行 `orca orchestration worker-release --dispatch "$DISPATCH" --environment local --json`，再执行 `orca terminal close --terminal <handle> --environment local --json`。异常中断时按 `conflux-coord` 标题找到本次专用锚点，核对对应派单后按同一顺序手动清理。
+3. 运行时支持自动释放时，`worker_done` 后约 2 分钟释放，可用 `worker-show` 核对 `autoReleaseAt`。提前回收时显式调用 `worker-release`，保留终端时显式调用 `worker-keep-open`。不支持自动释放时，验收后手动释放一次性终端，保留工作树。原生外部客户端收尾时先核对各 Dispatch 的释放状态，按需执行 `worker-release`，再执行 `orca terminal close --terminal <handle> --environment local --json`。异常中断时按 `conflux-coord` 标题找到本次专用锚点，按同一顺序清理。
 
-原生客户端的派单 spec 须要求 worker 遇阻时带原因发送 `worker_done`，禁止调用 `ask`。`wait` 只读查询派单和邮箱，发现已有待答问题时返回 `3`。移交控制权前先执行 `worker-release`，如交接时仍未释放，在 handoff 的 `Next` 写明归属和释放责任。
+原生客户端的派单 spec 须要求 worker 遇阻时带原因发送 `worker_done`，禁止调用 `ask`。`wait` 只读查询派单和邮箱，发现已有待答问题时返回 `3`。发布 handoff 移交控制权前核对释放状态，须立即释放时执行 `worker-release`；未释放须在 `Next` 写明当前归属及释放责任。
 
 ### `conflux handoff` · 发布并核验交接单
 
@@ -214,7 +221,7 @@ conflux handoff verify --dir handoffs --file handoff.md
 
 | 术语 | 含义 |
 | --- | --- |
-| AGY / Codex / DSH | Antigravity 可负责协调，Codex 可负责协调或实施，DeepSeek Harness 负责调研与客观验收。 |
+| AGY / Codex / DSH | Antigravity 仅担任只读评审，Codex 可负责协调或实施，DeepSeek Harness 负责调研与客观验收。 |
 | 五小时滚动窗口 | 从查询时间往前推五小时，左端点排除，右端点包含。 |
 | `dispatchId` | Orca 派单回执中的唯一标识，用于账本去重和对照执行结果。 |
 | `handoff` / `Next` | 记录跨会话接手信息的文件 / 接手后的具体下一步。 |
