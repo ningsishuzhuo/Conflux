@@ -1,3 +1,3 @@
 @./AGENTS.md
 
-派单、查询或交接时再读 `.agents/skills/dispatch/SKILL.md`。
+按任务加载 `.agents/skills/autonomy/SKILL.md` 或 `.agents/skills/dispatch/SKILL.md`。

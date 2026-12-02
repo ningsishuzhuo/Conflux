@@ -84,11 +84,11 @@ class ReleaseTests(unittest.TestCase):
     def test_skill_entry_and_reference_line_limits(self):
         skills = ROOT / ".agents/skills"
         for relative, limit in (
-            ("dispatch/SKILL.md", 24),
-            ("autonomy/SKILL.md", 28),
-            ("dispatch/references/release-handoff.md", 50),
-            ("autonomy/references/edge-cases.md", 50),
-            ("autonomy/references/review-checklists.md", 50),
+            ("dispatch/SKILL.md", 120),
+            ("autonomy/SKILL.md", 120),
+            ("dispatch/references/release-handoff.md", 150),
+            ("autonomy/references/edge-cases.md", 150),
+            ("autonomy/references/review-checklists.md", 150),
         ):
             with self.subTest(path=relative):
                 path = skills / relative

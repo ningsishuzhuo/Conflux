@@ -18,9 +18,22 @@ conflux evolve resolve --id "$PROPOSAL_ID" --status accepted
 
 ## AGY 冻结后一步全交接
 
-以下参数已用 Orca 1.4.285 的 `--help` 核验。
+AGY 与 Orca 内 Gemini 使用同一流程。参数以本机 Orca `--help` 为准。
 
 - 小修或当前分支原位接力：`orca agent launch --agent codex --worktree active --focus --prompt "<简短契约或路径>" --json`
 - 中等及以上或多文件隔离：`orca worktree create --name <name> --no-parent --agent codex --activate --prompt "<简短契约或路径>" --json`
 
-两命令均无 `--prompt-file`。短单行契约可内联到 `--prompt`，长或多行契约先写入会话 scratch 文件，再以绝对路径作为 `--prompt` 参数，禁用 heredoc。确认交接回执为 `journaled` 或 `handed-to-terminal` 后，原 AGY 停止，控制权完全移交 Codex。这是单层协调者接力。
+两命令均无 `--prompt-file`。
+   短单行契约可内联到 `--prompt`，长或多行契约先写入会话 scratch 文件，再以绝对路径作为 `--prompt` 参数，禁用 heredoc。
+   确认交接回执为 `journaled` 或 `handed-to-terminal` 后，原 AGY 停止，控制权完全移交 Codex。
+   这是单层协调者接力。
+
+## 进化事件
+
+- `routing_miss`：路由或角色遗漏导致错误派单。
+- `checklist_gap`：漏掉必要验收项。
+- `edge_case`：实测异常缺少处理路径。
+- `rework`：进入第 3 次返工。
+- `gate_block`：冻结执行触发 gate 并停机。
+- `doc_drift`：文档偏离规则或实测。
+- `friction`：重试或等待超时等持续消耗。250K 提示本身无需记账。

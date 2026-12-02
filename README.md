@@ -3,7 +3,7 @@
 [![Tests](https://github.com/ningsishuzhuo/Conflux/actions/workflows/test.yml/badge.svg)](https://github.com/ningsishuzhuo/Conflux/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**状态：Alpha，当前版本 v0.5.3，接口可能调整。**
+**状态：Alpha，当前版本 v0.6.0，接口可能调整。**
 
 Conflux 是一个采用 MIT 许可的开源协作工具，由仅依赖 Python 标准库的轻量命令行工具（CLI）、共用协作规则和按需加载的技能组成。协调者可以用它控制 Antigravity（AGY）在五小时滚动窗口内的派单量，防止误用付费模型，并把已验收的任务交给新会话继续推进。Conflux 检查派单、记录成功回执和核验交接文件，任务执行与会话生命周期由 [Orca](https://github.com/stablyai/orca) 负责。
 
@@ -27,9 +27,9 @@ cd Conflux
 ./install.sh --check
 ```
 
-`--dry-run` 只检查依赖和软链冲突，不写文件。临时测试时可用 `--skip-orca-check` 跳过安装阶段的 Orca 检查，实际派单仍需要 Orca。`--check` 验证五个软链是否正确，无需写入。
+`--dry-run` 只检查依赖和软链冲突，不写文件。临时测试时可用 `--skip-orca-check` 跳过安装阶段的 Orca 检查，实际派单仍需要 Orca。`--check` 验证七个软链是否正确，无需写入。
 
-安装脚本创建账本目录 `~/.local/state/conflux/`，并建立五个软链。软链直接指向克隆目录，请保留克隆目录及其位置。
+安装脚本创建账本目录 `~/.local/state/conflux/`，并建立七个软链。软链直接指向克隆目录，请保留克隆目录及其位置。
 
 | 软链 | 仓库内目标 |
 | --- | --- |
@@ -38,6 +38,8 @@ cd Conflux
 | `~/.agents/skills/conflux-autonomy` | `.agents/skills/autonomy/` |
 | `~/.gemini/skills/conflux-dispatch` | `.agents/skills/dispatch/` |
 | `~/.gemini/skills/conflux-autonomy` | `.agents/skills/autonomy/` |
+| `~/.claude/skills/conflux-dispatch` | `.agents/skills/dispatch/` |
+| `~/.claude/skills/conflux-autonomy` | `.agents/skills/autonomy/` |
 
 如果终端找不到 `conflux`，把下面的 `export` 行加入 `~/.zshrc` 或 `~/.bashrc`，重开终端后运行 `conflux usage` 验证。
 
@@ -98,8 +100,8 @@ conflux usage
 
 | 角色 | 职责与约束 |
 | --- | --- |
-| 协调者（AGY） | 负责日常需求对话、打磨期协调及只读语义审查。审查派单受 5h 滚动限额约束。冻结后一步全交接给 Codex。 |
-| 执行期协调者（Codex） | 负责定契约、做决策和验收。可直接用 `read_file` 读取 ≤3 个已知文件。联网检索、扫仓、读 ≥4 个业务文件或运行业务命令时，首步交给 DeepSeek Harness（DSH）。协调上下文 ≥80000 token 或 `handoff_recommended=true` 时先交接再派单。拟派 AGY 前，当前窗口的计数须满足 `2 × (AGY + 1) < Codex`。 |
+| 协调者（AGY / Orca 内 Gemini） | 负责日常需求对话、打磨期协调及只读语义审查。审查派单受 5h 滚动限额约束。冻结后一步全交接给 Codex。 |
+| 执行期协调者（Codex） | 负责定契约、做决策和验收。可读 ≤6 个已知文件或执行单条轻量只读检查。联网、扫仓或全量测试先派 DSH。250K 软提示后优先在阶段收口交接。拟派 AGY 前，当前窗口的计数须满足 `2 × (AGY + 1) < Codex`。 |
 | DSH（DeepSeek Harness） | 做只读调研和客观验收。冻结后也可在干净工作区做小范围机械改动，并附 `git status`。只给一次机会，证据不足或失败即转 Codex。 |
 | Codex | 承担主要实施，包括语义设计、多文件改造、文案、演示文稿和科研。 |
 | Claude | 用于定点审查或重大裁决，默认拒绝。本轮明确点名 Claude、Claude Code 或 cc 且意图清晰时免二次确认，仍通过 `--authorize-paid` 记账。协调者主动提议或意图模糊时走 Orca 确认门。 |
@@ -111,8 +113,8 @@ conflux usage
 冻结需要四项齐备：含依赖关系和工作区的任务图、由协调者持有的验收标准、执行安全红线、按共用规则执行的 Claude 点名授权策略。冻结确认单须写明小修、中等或发版档位，冻结后协调者不得自行降档。涉及不可逆外写（push/PR/发版等）、权限与安全边界、付费闸门或核心规则大改时至少为中等，不得归为小修或跳过独立审查。实际发版须走发版档。小修仍须经 DSH 初筛，不安排独立审查须在冻结确认单写明原因。中等包含实施与一次独立语义审查，实施者自检与实测均通过后可并行派发 DSH 初筛与审查，初筛转红则审查作废。发版走全流程。
 
 先判熔断。触及返工熔断条件时立即 `gate-create` 停机，不自动升级派单。熔断条件包括触及红线、同一指纹连续 2 次未消、已修指纹复现、旧指纹连续 2 轮未净减少、用尽总返工预算仍未通过。
-中等及以上未触发熔断时，默认由 AGY 只读语义审查（仅用 `read_file`，禁止 `write_file`，每次最多 1 次 shell 触发用于发送 `worker_done`）。须同时满足 `conflux usage` 返回 `agy_allowed_next: true` 且计入候选后 `2 × AGY_calls < Codex_calls`。任一额度条件不满足时回退独立新上下文 Codex，记录回退原因。新 5h 窗口冷启动时，`codex_calls < 3` 自动回退独立新上下文 Codex 并记录原因。`codex_calls >= 3` 时，在上述配比条件满足后恢复优先派 AGY。AGY 给出 `REQUEST_CHANGES` 且需复核时，可派独立新上下文 Codex 复核，仍先判熔断。用户本轮显式点名 Claude 时按 AGENTS.md 执行。
-串行派 AGY 时，在审查单内联同一快照的 DSH 实测证据。并行审查结论暂定，协调者核对同一快照的 DSH 回执后方可验收；DSH 缺证据或转红均不得验收，转红时该审查作废。
+中等及以上未触发熔断时，默认由 AGY 只读语义审查（仅用 `read_file`，禁止 `write_file`，每次最多 1 次 shell 触发用于发送 `worker_done`）。须同时满足 `conflux usage` 返回 `agy_allowed_next: true` 且计入候选后 `2 × AGY_calls < Codex_calls`。任一额度条件不满足时回退独立新上下文 Codex，记录回退原因。新 5h 窗口冷启动时，`codex_calls < 3` 自动回退独立新上下文 Codex 并记录原因。`codex_calls >= 3` 时，在上述配比条件满足后恢复优先派 AGY。AGY 给出 `REQUEST_CHANGES` 且需复核时，可派独立新上下文 Codex 复核，仍先判熔断。用户本轮显式点名 Claude 时按自主推进 Skill 的授权规则执行。
+串行派 AGY 时，在审查单内联同一快照的 DSH 实测证据和改动清单。AGY / Claude 的只读审查单禁止传 `/tmp` 或工作区外证据路径。并行审查结论暂定，协调者核对同一快照的 DSH 回执后方可验收；DSH 缺证据或转红均不得验收，转红时该审查作废。
 审查核对多退出路径与异步竞态的状态顺序、外部输入（含 JSON `null`）与类型边界，以及跨 2 处及以上文档与代码的规则一致性。AGY 一律以内联 `worker_done` 回报交付（≤10 行），由协调者按需保存详情。其他模型结论 ≤10 行时内联，>10 行时落文件，回报仅附摘要和路径。DSH 初筛文件保存实测输出。
 
 具体要求见[审查清单](.agents/skills/autonomy/references/review-checklists.md)。
@@ -124,10 +126,10 @@ conflux usage
 | 档位 | 做法 |
 | --- | --- |
 | 硬隔离 | Codex 协调端用 `-s read-only -a never`，也可用只读工作区或只读挂载。执行者使用独立可写工作区。 |
-| 辅助检测 | Gemini CLI 保留 Orca hook，追加 `BeforeTool` 写工具拦截。间接写入依靠工作区权限兜底。 |
+| 辅助检测 | Gemini CLI 可手工安装 `BeforeTool` 示例并保留 Orca hook。间接写入依靠工作区权限兜底。 |
 | 软约束 | Antigravity、SSH 和 WSL 协调端遵守会话规则，能隔离时优先用硬隔离。 |
 
-Codex 使用共用规则并从 `.agents/skills/` 发现技能。Claude Code 和 Gemini CLI 分别通过各自的入口文件引用共用规则，再按路径读取技能。Antigravity 由派单显式提供规则或技能路径。入口参见 [AGENTS.md](AGENTS.md)、[CLAUDE.md](CLAUDE.md)、[GEMINI.md](GEMINI.md)。
+协调规则由 Skill 提供，目标仓库无需配备规则文件。Codex、Gemini CLI 和 Claude Code 可从各自安装路径读取 Skill。Antigravity 派单可显式提供 Skill 路径。入口参见 [AGENTS.md](AGENTS.md)、[CLAUDE.md](CLAUDE.md)、[GEMINI.md](GEMINI.md)。
 
 ## CLI 命令参考
 
@@ -162,12 +164,12 @@ conflux usage
 | `agy_calls`、`codex_calls`、`other_calls` | 按代理归类的派单数。 |
 | `agy_allowed_next` | 当前账本可见记录是否允许下一次 AGY 派单。 |
 | `paid_calls`、`total_dispatches` | 付费派单数和全部派单数。 |
-| `agy_coordinator` | 启用 AGY 日志读取时，额外展示协调会话数、轮次、各类 token 计数、`non_cache_tokens`（输入加输出）及 `session_contexts`（会话 ID 到最新上下文 token 数的映射）。 |
+| `agy_coordinator` | 启用 AGY 日志读取时，额外展示协调会话数、轮次、各类 token 计数、`cache_hit_ratio`（缓存读取占输入与缓存读取总量的比例）、`non_cache_tokens`（输入加输出）及 `session_contexts`（会话 ID 到最新上下文 token 数的映射）。 |
 | `codex_tokens` | 显式提供 `--codex-jsonl <path>` 时，展示该会话的窗口 token 用量或统计状态。 |
 
 例如，窗口内有 3 次 Codex 派单、0 次 AGY 派单时，`agy_allowed_next` 为 `true`。实际订阅额度以服务商显示为准。
 
-`conflux usage --session <id>` 接受非空白会话 ID。读取 AGY 日志时额外返回 `session` 和 `session_context_tokens`（未知 ID 为 0），仅按该会话判断交接。省略 `--session` 时沿用最大上下文 `max_turn_context_tokens`。适用的上下文达到 `80000` 时返回 `handoff_recommended: true` 并向 stderr 提示。未读取 AGY 日志时省略 `agy_coordinator`。
+`conflux usage --session <id>` 接受非空白会话 ID。读取 AGY 日志时额外返回 `session` 和 `session_context_tokens`（未知 ID 为 0），仅按该会话判断交接。省略 `--session` 时沿用最大上下文 `max_turn_context_tokens`。适用的上下文达到 `250000` 时返回 `handoff_recommended: true` 并向 stderr 输出软提示。未读取 AGY 日志时省略 `agy_coordinator`。
 
 ### `conflux wait` · 从原生客户端等待 Orca 派单
 
@@ -218,7 +220,7 @@ conflux handoff verify --dir handoffs --file handoff.md
 
 ### conflux evolve
 
-在冻结执行期因 gate 停机或进入第 3 次返工时，用 `conflux evolve record` 记录事件。上下文超限未交接、反复重试或等待超时等持续消耗用 `--category friction` 记录。打磨期仅在会话收尾且经用户明确确认后记录。`conflux evolve list --status open` 查看待审提案，人工审阅后用 `conflux evolve resolve` 登记结论。参数和触发条件见 [CLI 契约](docs/cli-contract.md#evolve)。
+在冻结执行期因 gate 停机或进入第 3 次返工时，用 `conflux evolve record` 记录事件。反复重试或等待超时等持续消耗用 `--category friction` 记录。打磨期仅在会话收尾且经用户明确确认后记录。`conflux evolve list --status open` 查看待审提案，人工审阅后用 `conflux evolve resolve` 登记结论。参数和触发条件见 [CLI 契约](docs/cli-contract.md#evolve)。
 
 ## 术语速查
 
@@ -241,7 +243,7 @@ conflux handoff verify --dir handoffs --file handoff.md
 | [`conflux_evolve.py`](conflux_evolve.py) | 记录执行事件、查看和结案改进提案。 |
 | [`policy.json`](policy.json)、[`examples/`](examples/) | 路由示例与客户端配置示例。 |
 | [`.agents/skills/`](.agents/skills/)、[`tests/`](tests/) | 按需技能与自动化测试。 |
-| [`AGENTS.md`](AGENTS.md)、[`CLAUDE.md`](CLAUDE.md)、[`GEMINI.md`](GEMINI.md) | 共用规则、Claude Code 和 Gemini CLI 的规则入口。 |
+| [`AGENTS.md`](AGENTS.md)、[`CLAUDE.md`](CLAUDE.md)、[`GEMINI.md`](GEMINI.md) | Conflux 项目说明及 Codex、Claude Code 和 Gemini CLI 的技能入口。 |
 
 - **契约与设计**：[CLI 契约](docs/cli-contract.md)、[设计说明](docs/design.md)、[发布清单](docs/release-checklist.md)。
 - **架构决策记录（ADR）**：[Orca 管理生命周期](docs/adr/0001-orca-owns-lifecycle.md)、[轻量 CLI 与五小时配额](docs/adr/0002-thin-cli-billing-and-5h-quota.md)、[客户端写保护与回退](docs/adr/0003-client-native-guards-and-fallbacks.md)、[共用规则与按需技能](docs/adr/0004-agents-md-and-ondemand-skills.md)。
@@ -265,6 +267,7 @@ python3 -m unittest discover -s tests -v
 - **v0.5.0** 改善交接报错提示和文档，完善自主推进的验收门禁与返工上限，让汇报更易读，并补充防止终端首次启动卡住的规则。
 - **v0.5.1** 新增仅依赖 Python 标准库的只读命令 `conflux wait`，并补充与 AGY 等原生客户端双端互通的 Skill 分流约定。
 - **v0.5.2** 新增覆盖 CLI 与 Desktop 的 `conflux usage` 和 80K 告警；`conflux wait` 支持快速失败及 Claude 400/401/403 降级；安装器新增 `install.sh --check` 和 `~/.gemini/skills/` 软链接管理；`conflux evolve` 新增 `friction` 类别；统一 Codex 与 AGY 协调者约定，允许直接读取至多 3 个已知文件。
-- **v0.5.3** 落盘并同步语义审查分级规则，先判熔断，默认由独立新上下文 Codex 审查。`conflux wait` 将非整型 `api_error_status` 归一为 `unknown`，防止前置畸形 transcript 块掩盖后续有效故障，并同步 CLI 契约的未结算派单说明。`install.sh` 支持探测 `python3.14`，安装测试通过 `shutil.which` 查找 `dirname`。
+- **v0.5.3** 落盘并同步语义审查分级与熔断规则。`conflux wait` 将非整型 `api_error_status` 归一为 `unknown`，防止前置畸形 transcript 块掩盖后续有效故障，并同步 CLI 契约的未结算派单说明。`install.sh` 支持探测 `python3.14`，安装测试通过 `shutil.which` 查找 `dirname`。
+- **v0.6.0** Skill 可跨仓独立使用，统一 AGY / Orca 内 Gemini 打磨流程，允许协调者轻量只读直查。上下文交接改为 250K 软提示并增加 `cache_hit_ratio`。派单前预检 `--ledger` 与锁的可写性，安装新增 `~/.claude/skills/` 目录软链。只读审查内联证据并核对审批邮件副产物。中等及以上默认按额度优先安排 AGY 审查，不足时回退独立 Codex。
 
 项目采用 [MIT License](LICENSE)。

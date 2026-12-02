@@ -58,6 +58,25 @@ class InstallTests(unittest.TestCase):
                     installed = skills / f"conflux-{name}" / relative
                     self.assertEqual(installed.read_bytes(), source.read_bytes())
 
+    def test_claude_skill_links_and_read_only_check(self):
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        links = [self.home / ".claude/skills" / f"conflux-{name}"
+                 for name in ("dispatch", "autonomy")]
+        for link, name in zip(links, ("dispatch", "autonomy")):
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(link.resolve(), ROOT / ".agents/skills" / name)
+
+        before = [link.lstat().st_mtime_ns for link in links]
+        result = self.run_install("--check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([link.lstat().st_mtime_ns for link in links], before)
+        links[0].unlink()
+        result = self.run_install("--check")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(links[0]), result.stderr)
+        self.assertFalse(links[0].is_symlink())
+
     def test_dry_run_writes_nothing(self):
         self.assertEqual(self.run_install('--dry-run').returncode, 0)
         self.assertEqual(list(self.home.iterdir()), [])
@@ -143,7 +162,8 @@ class InstallTests(unittest.TestCase):
 
     def test_conflicts_are_preserved(self):
         for relative in ('.local/bin/conflux', '.agents/skills/conflux-dispatch', '.agents/skills/conflux-autonomy',
-                         '.gemini/skills/conflux-dispatch', '.gemini/skills/conflux-autonomy'):
+                         '.gemini/skills/conflux-dispatch', '.gemini/skills/conflux-autonomy',
+                         '.claude/skills/conflux-dispatch', '.claude/skills/conflux-autonomy'):
             for kind in ('file', 'link'):
                 with self.subTest(relative=relative, kind=kind), tempfile.TemporaryDirectory() as tmp:
                     self.env['HOME'] = tmp

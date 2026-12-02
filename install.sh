@@ -46,12 +46,16 @@ skill_link="$HOME/.agents/skills/conflux-dispatch"
 autonomy_link="$HOME/.agents/skills/conflux-autonomy"
 gemini_skill_link="$HOME/.gemini/skills/conflux-dispatch"
 gemini_autonomy_link="$HOME/.gemini/skills/conflux-autonomy"
+claude_skill_link="$HOME/.claude/skills/conflux-dispatch"
+claude_autonomy_link="$HOME/.claude/skills/conflux-autonomy"
 manage_links() {
   "$1" "$command_link" "$root/bin/conflux"
   "$1" "$skill_link" "$root/.agents/skills/dispatch"
   "$1" "$autonomy_link" "$root/.agents/skills/autonomy"
   "$1" "$gemini_skill_link" "$root/.agents/skills/dispatch"
   "$1" "$gemini_autonomy_link" "$root/.agents/skills/autonomy"
+  "$1" "$claude_skill_link" "$root/.agents/skills/dispatch"
+  "$1" "$claude_autonomy_link" "$root/.agents/skills/autonomy"
 }
 install_link() {
   [ -L "$1" ] || ln -s "$2" "$1"
@@ -64,7 +68,7 @@ fi
 if $dry_run; then
   echo '试运行：检查通过，不写入文件。'
 else
-  mkdir -p "$HOME/.config/conflux" "$HOME/.local/state/conflux" "$HOME/.local/bin" "$HOME/.agents/skills" "$HOME/.gemini/skills"
+  mkdir -p "$HOME/.config/conflux" "$HOME/.local/state/conflux" "$HOME/.local/bin" "$HOME/.agents/skills" "$HOME/.gemini/skills" "$HOME/.claude/skills"
   policy="$HOME/.config/conflux/policy.json"
   if [ ! -e "$policy" ] && [ ! -L "$policy" ]; then
     (set -C; sed 's/"example"/"default"/g' "$root/policy.json" > "$policy")

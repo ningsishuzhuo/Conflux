@@ -124,8 +124,9 @@ def agy_coordinator(brain_dirs, now, prune_old):
                 latest_by_session[session] = (latest, context)
     result["session_contexts"] = {session: context for session, (_, context) in latest_by_session.items()}
     result["non_cache_tokens"] = result["input_tokens"] + result["output_tokens"]
-    result["total_tokens"] = sum(result[field] for field in fields)
-    return result
+    cache = result["cache_read_tokens"]
+    return dict(result, total_tokens=result["non_cache_tokens"] + cache,
+                cache_hit_ratio=round(cache / (result["input_tokens"] + cache), 4) if cache else 0.0)
 
 
 def usage(argv, ledger=None, windows_wrapper=False):
@@ -150,13 +151,12 @@ def usage(argv, ledger=None, windows_wrapper=False):
             brain_dirs = [path for path in candidates if path.is_dir()]
         if brain_dirs:
             agy = result["agy_coordinator"] = agy_coordinator(brain_dirs, now, args.now is None)
-            context = agy["max_turn_context_tokens"]
+            context = agy["max_turn_context_tokens"] if args.session is None else agy["session_contexts"].get(args.session, 0)
             if args.session is not None:
-                context = agy["session_contexts"].get(args.session, 0)
                 agy.update(session=args.session, session_context_tokens=context)
-            if context >= 80000:
+            if context >= 250000:
                 agy["handoff_recommended"] = True
-                print("warning: AGY context reached 80000 tokens; handoff recommended", file=sys.stderr)
+                print("warning: AGY context reached 250000 tokens; handoff recommended", file=sys.stderr)
         if args.codex_jsonl:
             paths = dict.fromkeys(path.resolve() for path in args.codex_jsonl)
             result["codex_tokens"] = [codex_tokens(path, now) for path in paths]

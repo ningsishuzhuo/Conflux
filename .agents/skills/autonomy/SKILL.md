@@ -1,20 +1,49 @@
 ---
 name: conflux-autonomy
-description: "按契约推进代码、文案、PPT 或科研协作时按需加载。"
+description: "打磨、冻结和验收协作任务，用于继续推进或安排验收。"
 ---
 
 # 自主推进
 
-0. 预检：读 `conflux-dispatch` 和 `~/.config/conflux/policy.json`，运行 `conflux usage`。首次 Orca 派单前或核对 Orca 参数、恢复流程时，按需运行 `orca skills get orchestration`。
-1. 用户明示冻结完整四项契约（且无悬空外写项）前零状态改动，含 `git fetch/pull/switch`。未冻结时仅说“按你的下一步来做”或触发本 Skill，仍先出草案。需求模糊时先列选项引导拆解，冻结前收口问题清单与最终方案。禁催冻结。四项为任务 DAG（含依赖与工作区）、协调者持有的验收标准、执行安全红线、按 AGENTS.md 执行 Claude 点名免二次确认策略。代码、文案、PPT、科研的冻结契约均须记录审查档位并显式写明“独立语义审查：安排（由谁）/ 不安排（原因）”。
+0. 预检：读 `conflux-dispatch` 和 `~/.config/conflux/policy.json`，运行 `conflux usage`。
+   首次 Orca 派单前或核对 Orca 参数、恢复流程时，按需运行 `orca skills get orchestration`。
+1. 用户明示冻结完整四项契约（且无悬空外写项）前零状态改动，含 `git fetch/pull/switch`。
+   未冻结时仅说“按你的下一步来做”或触发本 Skill，仍先出草案。
+   需求模糊时先列选项引导拆解，冻结前收口问题清单与最终方案。
+   禁催冻结。
+   四项为任务 DAG（含依赖与工作区）、协调者持有的验收标准、执行安全红线、Claude 点名授权策略。
+   代码、文案、PPT、科研的冻结契约均须记录审查档位并显式写明“独立语义审查：安排（由谁）/ 不安排（原因）”。
 2. 强动作门以本 Skill 实际加载目录为基准，读取同级 references：
    - 派发实施或验收单前，必读 `references/review-checklists.md` 对应场景段和通用段。
    - 遇 400/401/403 或 `api_error`、409/429/502 重试、Claude gate、打回收口细则、冻结确认与结案格式、冻结期进化记录、handoff/release 异常、外部工具未覆盖报错或外部写未决项时，必读 `references/edge-cases.md` 对应段。
    - 读取成功后才继续。冷层缺失、不可读或找不到对应段落时，停止相关动作并报告。
 3. 实施单要求交付前自检与实测。验收包括 DSH 客观初筛与冻结契约约定的独立语义审查，使用同一产物快照和冻结验收标准。审写分离，DSH 初筛不可替代独立语义审查。按实测输出与本次 Task/Dispatch ID 对应的 `worker_done` 验收，缺证据标未验证。
-4. Orca 托管会话或终端内省略 `--from`，由 Orca 自动识别调用方，靠原生 `worker_done` 唤醒。禁止 schedule 定时检查和阻塞轮询。仅在用户唤回或恢复会话时做一次 `inbox` + `worker-list` 对账并按 `dispatchId` / `messageId` 去重；`mode: terminal` 的 TUI worker 可按冷层做 1 次首启核验。原生外部客户端按 dispatch Skill 创建专用锚点，派单显式传专用 `--from <handle>`，取派单回执的 `dispatchId` 后在后台运行 `conflux wait`，按 dispatch 冷层核对释放状态后关闭锚点。派单 spec 禁 `ask`，遇阻带原因发 `worker_done`。
-5. 纯机械问题交 DSH 清理。逻辑硬伤默认最多 3 次返工，原 Codex 最多 2 次，仍有残余且收敛时换全新独立上下文 Codex 兜底 1 次并携带最小状态。冻结契约可显式覆盖预算。收敛与 5 条 `gate-create` 熔断条件见 `references/edge-cases.md`。
-6. 通过后仅执行冻结契约内已拍板的收尾动作，收尾和发布 handoff 前核对独立语义审查已按冻结契约完成或已记录不安排原因。发布 handoff 移交控制权前核对释放状态，须立即释放时执行 `worker-release`；未释放须在 `Next` 写明当前归属及释放责任。按冷层办理交接并报告实测证据。
+4. Orca 托管会话或终端内省略 `--from`，由 Orca 自动识别调用方，靠原生 `worker_done` 唤醒。
+   禁止 schedule 定时检查和阻塞轮询。
+   仅在用户唤回或恢复会话时做一次 `inbox` + `worker-list` 对账并按 `dispatchId` / `messageId` 去重；`mode: terminal` 的 TUI worker 可按冷层做 1 次首启核验。
+   原生外部客户端按 dispatch Skill 创建专用锚点，派单显式传专用 `--from <handle>`，取派单回执的 `dispatchId` 后在后台运行 `conflux wait`，按 dispatch 冷层核对释放状态后关闭锚点。
+   派单 spec 禁 `ask`，遇阻带原因发 `worker_done`。
+5. 纯机械问题交 DSH 清理。
+   逻辑硬伤默认最多 3 次返工，原 Codex 最多 2 次，仍有残余且收敛时换全新独立上下文 Codex 兜底 1 次并携带最小状态。
+   冻结契约可显式覆盖预算。
+   收敛与 5 条 `gate-create` 熔断条件见 `references/edge-cases.md`。
+6. 通过后仅执行冻结契约内已拍板的收尾动作，收尾和发布 handoff 前核对独立语义审查已按冻结契约完成或已记录不安排原因。
+   发布 handoff 移交控制权前核对释放状态，须立即释放时执行 `worker-release`；未释放须在 `Next` 写明当前归属及释放责任。
+   按冷层办理交接并报告实测证据。
 7. 冻结执行期遇 gate 停机或进入第 3 次返工（切换全新 Codex 兜底），按冷层记录进化事件；持续消耗按冷层记为 `friction`；规则或 Skill 的改写须另行人工冻结。
 8. 冻结后增补验收标准或调整 DAG，须回显并获用户显式确认。独立审查判 `REQUEST_CHANGES` 或发现硬伤，须打回返工，仅用户显式豁免可放行。禁止静默放行或口头降级收官。
 9. 打磨期结束的冻结确认单与最终验收结案单按冷层模板用人话输出，关键文件集中置顶，长细节外置 scratch。
+
+## 跨仓规则
+
+协调者通过 Conflux 与 Orca 按契约推进，协调稿存放于业务仓库外的会话 scratch。
+打磨期的深度调研由 DSH 只读执行，避免跨工作区读取无关文件或翻查外部工具源码。
+冻结后由 Codex 协调者负责契约、决策和验收，执行者在独立授权工作区交付。
+
+- 开场对齐 PR、发版或本地收尾，并冻结外写的唯一目标、参数和执行者。参数或目标变化时重新确认。
+- AGY 与 Orca 内 Gemini 同为打磨协调者。冻结后一步全交接给 Codex，原协调者停止。
+- 扁平派单，worker 禁止再派生。协调者可直接读取 ≤6 个已知文件或执行单条轻量只读核查，如 `git status`。扫仓、联网、大批核查、长输出和全量测试先派 DSH，一次失败转 Codex。
+- 审写分离。Codex 用硬隔离，AGY 用软约束，Gemini 的 BeforeTool 是可选手动安装示例，保留 Orca hook。
+- Claude 默认拒绝。本轮明确点名 Claude、Claude Code 或 cc 且用途清楚时免二次确认，仍经 `--authorize-paid` 记账。其他情形走 gate。
+- 250K 是阶段收口交接软提示。运行中保持模型、effort 与模式稳定，让 worker 读取大日志或截图并返回摘要。
+- 派单与交接只传最小上下文和路径；scratch 记录 Run、Task、Dispatch，运行中续等，恢复时对账防重复派单。

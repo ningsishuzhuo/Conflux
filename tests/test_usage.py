@@ -81,6 +81,40 @@ sys.exit(int(sys.argv[8]))
         self.assertNotIn("orca stderr", result.stderr)
         self.assertEqual(result.stdout, "")
 
+    @unittest.skipIf(os.name == "nt" or getattr(os, "geteuid", lambda: 0)() == 0,
+                     "requires unprivileged POSIX file permissions")
+    def test_ledger_preflight_rejects_unwritable_paths(self):
+        for target in ("parent", "lock", "ledger"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                parent = Path(directory)
+                self.ledger = parent / "ledger"
+                path = {"parent": parent, "lock": parent / "ledger.lock",
+                        "ledger": self.ledger}[target]
+                if target != "parent":
+                    path.touch()
+                path.chmod(0o555 if target == "parent" else 0o444)
+                try:
+                    result = self.dispatch("codex", "c3")
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("cannot write ledger:", result.stderr)
+                    self.assertNotIn("orca stderr", result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(self.ledger.exists(), target == "ledger")
+                finally:
+                    path.chmod(0o700)
+
+    def test_post_dispatch_append_failure_preserves_receipt(self):
+        self.orca = fake_orca(self.root / "orca", """import json
+from pathlib import Path
+assert not Path("ledger").exists()
+Path("ledger").mkdir()
+print(json.dumps({"dispatchId": "c4"}))
+""")
+        result = self.dispatch("codex", "c4")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"dispatchId": "c4"})
+        self.assertIn("cannot append ledger:", result.stderr)
+
     def test_window_boundaries_and_duplicate_ids(self):
         rows = [
             (EDGE, "edge"), ("2026-11-26T05:00:00.000001Z", "inside"),
@@ -118,7 +152,7 @@ sys.exit(int(sys.argv[8]))
     def test_session_handoff_uses_latest_context_for_selected_id(self):
         first, second = self.root / "cli", self.root / "desktop"
         for directory, session, stamp, context in (
-            (first, "long", NOW, 80000),
+            (first, "long", NOW, 250000),
             (first, "short", NOW, 30),
             (second, "short", "2026-11-26T09:00:00Z", 90000),
         ):
@@ -130,16 +164,16 @@ sys.exit(int(sys.argv[8]))
             mtime = 1 if directory == first else 2
             os.utime(path, (mtime, mtime))
         options = ("--agy-brain-dir", str(first), "--agy-brain-dir", str(second))
-        for session, context, warns in ((None, None, True), ("long", 80000, True),
+        for session, context, warns in ((None, None, True), ("long", 250000, True),
                                         ("short", 30, False), ("unknown", 0, False)):
             with self.subTest(session=session):
                 selection = () if session is None else ("--session", session)
                 response = self.run_cli("usage", *options, *selection)
                 self.assertEqual(response.returncode, 0, response.stderr)
                 agy = json.loads(response.stdout)["agy_coordinator"]
-                self.assertEqual(agy["session_contexts"], {"long": 80000, "short": 30})
-                self.assertEqual(agy["non_cache_tokens"], 170006)
-                self.assertEqual(agy["max_turn_context_tokens"], 90000)
+                self.assertEqual(agy["session_contexts"], {"long": 250000, "short": 30})
+                self.assertEqual(agy["non_cache_tokens"], 340006)
+                self.assertEqual(agy["max_turn_context_tokens"], 250000)
                 self.assertEqual(agy.get("handoff_recommended"), True if warns else None)
                 self.assertEqual(len(response.stderr.splitlines()), int(warns))
                 if warns:
@@ -170,7 +204,7 @@ sys.exit(int(sys.argv[8]))
         self.assertEqual(self.usage("--agy-brain-dir", str(brain))["agy_coordinator"],
                          dict(sessions=2, turns=3, input_tokens=130, cache_read_tokens=6,
                               output_tokens=9, total_tokens=145, max_turn_context_tokens=22,
-                              non_cache_tokens=139, session_contexts={"one": 12, "two": 22}))
+                              cache_hit_ratio=round(6 / 136, 4), non_cache_tokens=139, session_contexts={"one": 12, "two": 22}))
 
     def test_agy_usage_merges_resolved_paths_and_warns_at_threshold(self):
         first, second = self.root / "cli", self.root / "desktop"
@@ -180,7 +214,7 @@ sys.exit(int(sys.argv[8]))
             path.parent.mkdir(parents=True)
         options = tuple(arg for brain in (first, second, first / ".." / "cli")
                         for arg in ("--agy-brain-dir", str(brain)))
-        for context in (79999, 80000):
+        for context in (249999, 250000):
             with self.subTest(context=context):
                 for path, tokens in zip(paths, (5, context - 2)):
                     row = dict(type="PLANNER_RESPONSE", created_at=NOW, input_tokens=tokens,
@@ -191,8 +225,8 @@ sys.exit(int(sys.argv[8]))
                 expected = dict(sessions=2, turns=2, input_tokens=context + 3,
                                 cache_read_tokens=4, output_tokens=6,
                                 total_tokens=context + 13, max_turn_context_tokens=context,
-                                non_cache_tokens=context + 9, session_contexts={"session": context})
-                if context == 80000:
+                                cache_hit_ratio=round(4 / (context + 7), 4), non_cache_tokens=context + 9, session_contexts={"session": context})
+                if context == 250000:
                     expected["handoff_recommended"] = True
                     self.assertEqual(len(result.stderr.splitlines()), 1)
                     self.assertIn("handoff", result.stderr)
@@ -205,7 +239,7 @@ sys.exit(int(sys.argv[8]))
         self.assertEqual(self.usage("--agy-brain-dir", str(self.root / "missing"))["agy_coordinator"],
                          dict(sessions=0, turns=0, input_tokens=0, cache_read_tokens=0,
                               output_tokens=0, total_tokens=0, max_turn_context_tokens=0,
-                              non_cache_tokens=0, session_contexts={}))
+                              cache_hit_ratio=0.0, non_cache_tokens=0, session_contexts={}))
 
     def test_strict_ratio_and_other_agents(self):
         self.assertEqual(self.dispatch("antigravity", "a").returncode, 2)

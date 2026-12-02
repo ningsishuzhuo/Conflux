@@ -119,6 +119,16 @@ def main(argv):
                 parser.error("antigravity exceeds the 5-hour dispatch ratio")
         except DATA_ERRORS as error:
             parser.error(f"cannot read ledger: {error}")
+    if ledger is not None:
+        try:
+            ledger.parent.mkdir(parents=True, exist_ok=True)
+            with exclusive_lock(ledger.with_name(ledger.name + ".lock")):
+                pass
+            if ledger.exists():
+                with ledger.open("a+b"):
+                    pass
+        except DATA_ERRORS as error:
+            parser.error(f"cannot write ledger: {error}")
     binary = str(Path(args.orca_bin).absolute()) if os.path.dirname(args.orca_bin) else args.orca_bin
     command = [binary, "orchestration", "worker-start", "--agent", args.agent, *([] if args.model == "default" else ["--model", args.model]), *native]
     command += ["--keep-open"] if route["keep_open_default"] and "--keep-open" not in native else []

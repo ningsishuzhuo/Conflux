@@ -2,7 +2,7 @@
 
 ## 定位
 
-Conflux 是 MIT 许可的开源项目，由 Orca 原生执行底座、Python 标准库薄策略 CLI、共用 `AGENTS.md` 和按需短技能组成。面向单人维护，生产代码以非空非注释行计数，由单测校验 `conflux.py` ≤ 200 行、`conflux_handoff.py` ≤ 90 行、`conflux_usage.py` ≤ 150 行、`conflux_evolve.py` ≤ 150 行。路径由调用方传入或从运行环境解析，禁止硬编码个人路径或密钥。
+Conflux 是 MIT 许可的开源项目，由 Orca 原生执行底座、Python 标准库薄策略 CLI、跨仓自包含的按需技能（热层 ≤120 行，冷层 ≤150 行）及薄入口组成。面向单人维护，生产代码以非空非注释行计数，由单测校验 `conflux.py` ≤ 200 行、`conflux_handoff.py` ≤ 90 行、`conflux_usage.py` ≤ 150 行、`conflux_evolve.py` ≤ 150 行。路径由调用方传入或从运行环境解析，禁止硬编码个人路径或密钥。
 
 ## 分工与额度
 
@@ -18,21 +18,21 @@ UTC 滚动窗口为 `now − 5h < ts ≤ now`。只计首次取得唯一 `dispat
 ## 派单与交接
 
 - `dispatch` 依次执行静态策略与前置检查、原样派发 Orca、成功回执记账。精确匹配 `(agent, profile, model)`，验证工作目录，付费路由须有本次显式授权，拒绝透传参数覆盖已校验的字段。启动映射和透传边界见 [CLI 契约](cli-contract.md)。授权理由与日志均禁止携带密钥。
-- 切片 2 用已落账记录检查窗口。Orca 调用在锁外执行，只有成功拿到 `dispatchId` 后才短暂加锁，按该 ID 去重并原子追加一行。并行准入可能看到同一账本快照，比例检查按各次准入可见的已完成记录执行。失败或未知原样返回 Orca 输出与退出码，由操作者通过 Orca 原生 `request-show` 与 `--retry-request` 恢复，Conflux 不预记、不冻结、不重放。
+- 切片 2 用已落账记录检查窗口。Orca 调用在锁外执行，派单前短暂获取并释放锁，成功拿到 `dispatchId` 后再次加锁，按该 ID 去重并原子追加一行。并行准入可能看到同一账本快照，比例检查按各次准入可见的已完成记录执行。失败或未知原样返回 Orca 输出与退出码，由操作者通过 Orca 原生 `request-show` 与 `--retry-request` 恢复，Conflux 不预记、不冻结、不重放。
 - Orca 独占 Run、Task、Worker、Dispatch 状态、终态、事件和资源回收。协调者以 `worker_done` 主动送达为准，从 Orca 核验终态。同一 runtime 的普通 Run 用 `run-use` 交权，原 owner 先停写，新 owner 回读 owner 和 generation。跨 runtime 固定原 owner，由接手方承接具体 Task。
-- `usage` 只读输出窗口计数和实际比例，并可从指定 Codex JSONL 读取 `token_count`。按会话累计值的变化去重取增量，保留窗前基线，基线缺失或计数回退时标记缺失。Antigravity 暂无等价 token 口径。
+- `usage` 只读输出窗口计数和实际比例，并可从指定 Codex JSONL 读取 `token_count`。按会话累计值的变化去重取增量，保留窗前基线，基线缺失或计数回退时标记缺失。Antigravity 从五小时内有效轮次统计输入、缓存读取和输出，并报告缓存命中比例与 250K 上下文交接软提示。
 - `handoff publish|verify` 接收六行 Markdown，字段依次为标题、ID、Run、Task、Dispatch、Next。按 ID 生成最终文件，限制 ID 为安全文件名。在同目录创建独占临时文件，写入并 flush、fsync，再以 `os.link` 发布，清理临时文件。核验仅消费最终文件并比对字节。同 ID 同内容返回 duplicate，异内容返回 conflict。
 - `evolve record|list|resolve` 在冻结执行期记录事件并审阅本机提案。写操作共用文件锁，各文件经同目录暂存后原子替换。按项目、运行、类别和目标去重，提案按类别和目标聚合。规则或 Skill 的改写须人工冻结。
-- 1.4.273 实测支持普通本机 Run 和已知请求重放。真实断连、跨身份、legacy、paired server 和终端跨创建者存活列入升级回归。若必须镜像 Orca 生命周期才能支持某个场景，停在原生可确认的边界。
+- 以本机 Orca CLI 帮助为准，既有回归支持普通本机 Run 和已知请求重放。真实断连、跨身份、legacy、paired server 和终端跨创建者存活列入升级回归。若必须镜像 Orca 生命周期才能支持某个场景，停在原生可确认的边界。
 
 ## 客户端边界
 
 - Codex 协调者用 `-s read-only -a never`，本机已实测写入硬阻断。执行者使用独立可写工作区。
-- Gemini CLI 在 `hooks.BeforeTool` 追加独立 deny 条目，保留 Orca hook。匹配的写工具返回 `{"decision":"deny","reason":"read-only"}`。用工作区权限覆盖 shell 等写入面。实测已核对判定逻辑，合并后链路需验收。
+- Gemini CLI 可手工在 `hooks.BeforeTool` 追加独立 deny 条目，保留 Orca hook。匹配的写工具返回 `{"decision":"deny","reason":"read-only"}`。用工作区权限覆盖 shell 等写入面。实测已核对判定逻辑，合并后链路需验收。
 - Claude Code 使用原生工具权限与工作区隔离，弃用旧启发式 Guard。Antigravity、SSH 和 WSL 的协调约束按软约束处理，执行端通过工作区权限或只读挂载回退。
 - 付费准入和配比在薄 CLI 内执行。Orca 插件启动调用点传入空 env，恢复会话及绕过入口启动也超出 CLI 准入覆盖。
 
-根 `AGENTS.md` 只放角色、权限、派单条件与技能索引。热层保留命令或通用流程，按动作加载 autonomy 冷层中的验收清单和异常规则。Codex 从 `.agents/skills/` 发现，Claude 和 Gemini 通过薄入口读取共用规则并按明确路径读同一份技能。Antigravity 派单显式给路径。
+根 `AGENTS.md` 只放技能索引和本仓特例。角色权限与派单条件随 Skill 跨仓加载。热层保留命令或通用流程，按动作加载 autonomy 冷层中的验收清单和异常规则。Codex 从 `.agents/skills/` 发现，Claude 和 Gemini 从安装软链或薄入口发现同一份技能。Antigravity 派单显式给路径。
 
 ## 垂直切片
 
@@ -48,6 +48,6 @@ UTC 滚动窗口为 `now − 5h < ts ≤ now`。只计首次取得唯一 `dispat
 
 切片 4 手工验收清单：按照 B1 在真机复验各客户端协调写保护及按需技能入口。该清单独立于 `unittest`。
 
-切片 5 以 Orca 1.4.273 为升级对照，复查单次派单、事件与终态、终端保留及回收、已知请求重放、断连 pending 与回执丢失、跨身份、交权围栏、legacy 和 paired server 权限、交接冲突及三端写保护。记录版本、命令和观测结果，审查发布树中的个人路径、密钥、原始日志和会话标识。
+切片 5 以本机 Orca CLI 帮助为升级对照，复查单次派单、事件与终态、终端保留及回收、已知请求重放、断连 pending 与回执丢失、跨身份、交权围栏、legacy 和 paired server 权限、交接冲突及三端写保护。记录版本、命令和观测结果，审查发布树中的个人路径、密钥、原始日志和会话标识。
 
 升级时在独立 Orca Run 中隔离试跑，验收后再切换入口。回滚时停止新派单，保留已启动的 Run，由原 owner 收尾并恢复先前入口。
