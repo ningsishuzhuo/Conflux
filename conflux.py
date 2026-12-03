@@ -100,14 +100,20 @@ def run_dispatch(command, cwd, has_ledger, diagnose_sender):
 
     with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
         with ThreadPoolExecutor(max_workers=2) as relay:
-            stdout = relay.submit(relay_output, process.stdout, sys.stdout.buffer, has_ledger)
-            stderr = relay.submit(relay_output, process.stderr, sys.stderr.buffer)
-            completed, _ = wait_futures((stdout, stderr), return_when=FIRST_EXCEPTION)
-            if any(future.exception() is not None for future in completed):
+            try:
+                stdout = relay.submit(relay_output, process.stdout, sys.stdout.buffer, has_ledger)
+                stderr = relay.submit(relay_output, process.stderr, sys.stderr.buffer)
+                completed, _ = wait_futures((stdout, stderr), return_when=FIRST_EXCEPTION)
+                for future in completed:
+                    future.result()
+                receipt, stdout_matched, _ = stdout.result()
+                _, stderr_matched, needs_newline = stderr.result()
+                status = process.wait()
+            except BaseException:
+                # Stop the child before executor shutdown waits for pipe EOF.
                 process.kill()
-            receipt, stdout_matched, _ = stdout.result()
-            _, stderr_matched, needs_newline = stderr.result()
-        status = process.wait()
+                process.wait()
+                raise
     if status and (stdout_matched or stderr_matched):
         if needs_newline:
             print(file=sys.stderr)

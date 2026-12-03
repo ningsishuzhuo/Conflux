@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import selectors
+import signal
 import subprocess
 import sys
 import tempfile
@@ -185,6 +186,35 @@ class DispatchTests(unittest.TestCase):
                 release.touch()
             self.assertEqual(process.communicate(timeout=5), (b"", b""))
             self.assertEqual(process.returncode, 0)
+
+    @unittest.skipIf(os.name == "nt", "requires POSIX signals and pipe selectors")
+    def test_wrapper_sigint_stops_unanchored_dispatch_and_reaps_child(self):
+        self.stub = fake_orca(self.stub,
+            "import os, time\n"
+            "print(os.getpid(), flush=True)\n"
+            "time.sleep(10)\n")
+        command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
+                   "--agent", "codex", "--profile", "default", "--model", "example",
+                   "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            child_pid = None
+            try:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    self.assertTrue(selector.select(timeout=5), "Orca did not report its PID")
+                    child_pid = int(process.stdout.readline())
+                process.send_signal(signal.SIGINT)
+                self.assertEqual(process.wait(timeout=1), -signal.SIGINT)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(child_pid, 0)
+            finally:
+                if child_pid is not None:
+                    try:
+                        os.kill(child_pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                if process.poll() is None:
+                    process.kill()
 
     def test_closed_stdout_stops_dispatch_without_waiting_for_orca_exit(self):
         self.stub = fake_orca(self.stub,
