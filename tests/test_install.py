@@ -30,10 +30,10 @@ class InstallTests(unittest.TestCase):
     def test_install_and_repeat_preserves_policy(self):
         self.assertEqual(self.run_install().returncode, 0)
         policy = self.home / ".config/conflux/policy.json"
-        self.assertNotIn('"example"', policy.read_text())
-        policy.write_text('custom policy')
+        self.assertNotIn('"example"', policy.read_text(encoding="utf-8"))
+        policy.write_text('custom policy', encoding="utf-8")
         self.assertEqual(self.run_install().returncode, 0)
-        self.assertEqual(policy.read_text(), 'custom policy')
+        self.assertEqual(policy.read_text(encoding="utf-8"), 'custom policy')
         self.assertEqual((self.home / '.local/bin/conflux').resolve(), ROOT / 'bin/conflux')
         self.assertEqual((self.home / '.agents/skills/conflux-dispatch').resolve(), ROOT / '.agents/skills/dispatch')
         self.assertEqual((self.home / '.agents/skills/conflux-autonomy').resolve(), ROOT / '.agents/skills/autonomy')
@@ -158,7 +158,7 @@ class InstallTests(unittest.TestCase):
                 self.fail("dirname is required to test the installer")
             (shim / "dirname").symlink_to(dirname)
             old_python = shim / "python3"
-            old_python.write_text("#!/bin/sh\nexit 1\n")
+            old_python.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
             old_python.chmod(0o755)
             with patch.dict(self.env, PATH=directory):
                 result = self.run_install("--dry-run")
@@ -170,7 +170,7 @@ class InstallTests(unittest.TestCase):
                     for bare_present in (True, False):
                         with self.subTest(candidate=candidate, bare_present=bare_present):
                             if bare_present:
-                                old_python.write_text("#!/bin/sh\nexit 1\n")
+                                old_python.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
                                 old_python.chmod(0o755)
                             else:
                                 old_python.unlink()
@@ -192,9 +192,9 @@ class InstallTests(unittest.TestCase):
                     path = Path(tmp) / relative
                     path.parent.mkdir(parents=True)
                     if kind == 'file':
-                        path.write_text('keep')
+                        path.write_text('keep', encoding="utf-8")
                     else:
                         path.symlink_to('/nonexistent/other')
                     self.assertNotEqual(self.run_install().returncode, 0)
-                    self.assertTrue(path.is_symlink() if kind == 'link' else path.read_text() == 'keep')
+                    self.assertTrue(path.is_symlink() if kind == 'link' else path.read_text(encoding="utf-8") == 'keep')
                     self.assertFalse((Path(tmp) / '.config').exists())

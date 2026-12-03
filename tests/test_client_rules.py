@@ -13,24 +13,24 @@ class ClientRulesTests(unittest.TestCase):
         for name in ("autonomy", "dispatch"):
             directory = SKILLS / name
             entry = directory / "SKILL.md"
-            _, metadata, body = entry.read_text().split("---", 2)
+            _, metadata, body = entry.read_text(encoding="utf-8").split("---", 2)
             fields = dict(line.split(": ", 1) for line in metadata.strip().splitlines())
             self.assertEqual(fields["name"], f"conflux-{name}")
             self.assertTrue(json.loads(fields["description"]).strip())
             self.assertTrue(body.strip())
             for path in (entry, *directory.glob("references/*.md")):
-                for link in re.findall(r"(?:\]\(|`)(references/[^)#`\s]+)", path.read_text()):
+                for link in re.findall(r"(?:\]\(|`)(references/[^)#`\s]+)", path.read_text(encoding="utf-8")):
                     self.assertTrue((path.parent / link).is_file(), (path, link))
 
     def test_thin_entry_points(self):
         for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
-            source = (ROOT / name).read_text()
+            source = (ROOT / name).read_text(encoding="utf-8")
             self.assertLessEqual(len(source.splitlines()), 12)
             for skill in ("autonomy", "dispatch"):
                 self.assertIn(f".agents/skills/{skill}/SKILL.md", source)
 
     def test_core_workflow_is_available_without_repository_rules(self):
-        hot = "\n".join(path.read_text() for path in SKILLS.glob("*/SKILL.md"))
+        hot = "\n".join(path.read_text(encoding="utf-8") for path in SKILLS.glob("*/SKILL.md"))
         for marker in ("250K", "≤6", "git status", "DSH", "Gemini", "AGY", "Codex",
                        "--authorize-paid", "scratch", "--spec-file", "worker_done"):
             self.assertIn(marker, hot)
@@ -38,8 +38,8 @@ class ClientRulesTests(unittest.TestCase):
             self.assertNotIn(marker, hot)
 
     def test_review_default_and_explicit_agy_gate_match(self):
-        readme = (ROOT / "README.md").read_text().split("**v0.1.0**")[0]
-        review = (SKILLS / "autonomy/references/review-checklists.md").read_text()
+        readme = (ROOT / "README.md").read_text(encoding="utf-8").split("**v0.1.0**")[0]
+        review = (SKILLS / "autonomy/references/review-checklists.md").read_text(encoding="utf-8")
         for source in (readme, review):
             for marker in ("agy_allowed_next", "2 × AGY_calls < Codex_calls",
                            "默认由独立新上下文 Codex", "显式指定 Antigravity",
@@ -50,17 +50,17 @@ class ClientRulesTests(unittest.TestCase):
 
     def test_coordinator_limits_appear_at_both_entry_points(self):
         for path in (ROOT / "AGENTS.md", SKILLS / "autonomy/SKILL.md"):
-            header = "\n".join(path.read_text().splitlines()[:10])
+            header = "\n".join(path.read_text(encoding="utf-8").splitlines()[:10])
             for marker in ("≤6", "git status", "全量测试首步一律派 DSH", "Plan Mode"):
                 self.assertIn(marker, header)
 
     def test_handoff_fields(self):
-        source = (SKILLS / "dispatch/references/release-handoff.md").read_text()
+        source = (SKILLS / "dispatch/references/release-handoff.md").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r"`(?:#|ID:|Run:|Task:|Dispatch:|Next:) <(\w+)>`", source),
                          ["Title", "id", "run", "task", "dispatch", "next"])
 
     def test_gemini_hook_order(self):
-        config = json.loads((ROOT / "examples/gemini-before-tool.json").read_text())
+        config = json.loads((ROOT / "examples/gemini-before-tool.json").read_text(encoding="utf-8"))
         orca, deny, *_ = config["hooks"]["BeforeTool"]
         self.assertIn("gemini-hook.sh", orca["hooks"][0]["command"])
         self.assertRegex("write_file", deny["matcher"])
@@ -68,13 +68,13 @@ class ClientRulesTests(unittest.TestCase):
 
     def test_read_only_review_and_approval_artifact(self):
         for file in ("review-checklists.md", "edge-cases.md"):
-            source = (SKILLS / "autonomy/references" / file).read_text()
+            source = (SKILLS / "autonomy/references" / file).read_text(encoding="utf-8")
             for marker in ("/tmp", "--spec-file", "DSH", "read_file", "--reason",
                            "orchestration approve", "New messages", "lost", "worker_done",
                            "inbox", "worker-stop", "APPROVE"):
                 self.assertIn(marker, source, file)
 
     def test_native_anchor_cleanup_keeps_dispatch_order(self):
-        source = (SKILLS / "dispatch/references/release-handoff.md").read_text()
+        source = (SKILLS / "dispatch/references/release-handoff.md").read_text(encoding="utf-8")
         cleanup = next(line for line in source.splitlines() if "orca terminal close" in line)
         self.assertLess(cleanup.index("worker-release"), cleanup.index("orca terminal close"))

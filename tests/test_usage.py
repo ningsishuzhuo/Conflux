@@ -253,7 +253,7 @@ print(json.dumps({"dispatchId": "c4"}))
             path.write_text("\n".join(json.dumps(dict(
                 type="PLANNER_RESPONSE", created_at=f"2026-11-26T09:00:{second:02}Z",
                 input_tokens=inputs, cache_read_tokens=cache, output_tokens=0))
-                for second, inputs, cache in turns))
+                for second, inputs, cache in turns), encoding="utf-8")
         self.assertEqual(self.usage("--agy-brain-dir", str(brain))["agy_coordinator"]["cache_drops"], 1)
 
     def test_high_burn_warning_includes_input_and_output(self):
@@ -262,7 +262,7 @@ print(json.dumps({"dispatchId": "c4"}))
         path.parent.mkdir(parents=True)
         for total in (2999999, 3000000):
             path.write_text(json.dumps(dict(type="PLANNER_RESPONSE", created_at=NOW,
-                input_tokens=0, cache_read_tokens=0, output_tokens=total)))
+                input_tokens=0, cache_read_tokens=0, output_tokens=total)), encoding="utf-8")
             result = self.run_cli("usage", "--agy-brain-dir", str(brain))
             self.assertEqual(result.returncode, 0, result.stderr)
             agy = json.loads(result.stdout)["agy_coordinator"]
