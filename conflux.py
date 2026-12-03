@@ -3,6 +3,7 @@ from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait as wait
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 
@@ -109,10 +110,16 @@ def run_dispatch(command, cwd, has_ledger, diagnose_sender):
                 receipt, stdout_matched, _ = stdout.result()
                 _, stderr_matched, needs_newline = stderr.result()
                 status = process.wait()
-            except BaseException:
-                # Stop the child before executor shutdown waits for pipe EOF.
+            except BaseException as error:
                 process.kill()
                 process.wait()
+                if isinstance(error, KeyboardInterrupt):
+                    # A relay can still be blocked writing to the caller.
+                    # Skip both executor join and Python stream finalization.
+                    if os.name != "nt":
+                        signal.signal(signal.SIGINT, signal.SIG_DFL)
+                        os.kill(os.getpid(), signal.SIGINT)
+                    os._exit(130)
                 raise
     if status and (stdout_matched or stderr_matched):
         if needs_newline:

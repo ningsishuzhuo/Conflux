@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -215,6 +216,39 @@ class DispatchTests(unittest.TestCase):
                         pass
                 if process.poll() is None:
                     process.kill()
+
+    @unittest.skipIf(os.name == "nt", "requires POSIX signals and pipe selectors")
+    def test_wrapper_sigint_exits_with_unread_stdout(self):
+        self.stub = fake_orca(self.stub,
+            "import os, sys\n"
+            "print(os.getpid(), file=sys.stderr, flush=True)\n"
+            "while True:\n"
+            "    os.write(sys.stdout.fileno(), b'x' * 65536)\n")
+        command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
+                   "--agent", "codex", "--profile", "default", "--model", "example",
+                   "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            child_pid = None
+            try:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stderr, selectors.EVENT_READ)
+                    self.assertTrue(selector.select(timeout=5), "Orca did not report its PID")
+                    child_pid = int(process.stderr.readline())
+                # Wait for the relay to block in its write without draining stdout.
+                time.sleep(0.2)
+                process.send_signal(signal.SIGINT)
+                self.assertEqual(process.wait(timeout=2), -signal.SIGINT)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(child_pid, 0)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                if child_pid is not None:
+                    try:
+                        os.kill(child_pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
 
     def test_closed_stdout_stops_dispatch_without_waiting_for_orca_exit(self):
         self.stub = fake_orca(self.stub,
