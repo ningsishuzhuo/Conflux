@@ -13,6 +13,7 @@ orca orchestration worker-list --environment local --run "$RUN" --full --json
 orca orchestration worker-stop --environment local --dispatch "$DISPATCH" --json
 ```
 
+- 默认使用 `--worktree current`，覆盖所有只读任务和单写者串行任务；协调者在 `current` 严格不写。仅当 ≥2 个可写 worker 并行修改同一 Git 仓，或当前工作区有未提交改动需隔离时，使用 `--worktree new-child`。日常禁用无父级的 `new-top-level` 和 `orca worktree create --no-parent`，除非用户显式要求跨仓或独立长期分支。
 - `--environment local` 固定本机，远端参照 Orca placement 指南。所有路由的 `--model` 精确匹配策略中 agent/profile；`--json` 必填，退出 0 且有 `dispatchId` 才记账。
 - 由 Orca 启动并托管的聊天或终端内省略 `--from`（即使没有终端环境变量也一样，以免触发 `consumer_fenced`），由 Orca 自动识别调用方，靠原生 `worker_done` 唤醒。
    Antigravity Desktop、独立终端等非 Orca 宿主先用 `orca terminal create --worktree path:<dir> --title "conflux-coord" --environment local --json` 取 `result.terminal.handle`，派单必须在 `--` 之后显式传专用 `--from <handle>`，取派单回执的 `dispatchId` 后在后台运行 `conflux wait`。

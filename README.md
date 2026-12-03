@@ -94,7 +94,7 @@ conflux usage
 
 1. **在对话中提需求**。触发 `/conflux-autonomy`，由协调者检查本机路由、依赖和工作区。
 2. **在打磨期对齐方案**。和协调者明确目标、任务依赖、工作区和验收方式。需要查证时，由协调者派只读调研，再结合证据形成草案。
-3. **确认完整契约后执行**。你明确拍板后，AGY 按 [dispatch 冷层](.agents/skills/dispatch/references/release-handoff.md) 用 Orca 一步全交接给 Codex。小修可在当前分支接力，中等及以上用隔离工作树。收到交接回执后原 AGY 停止，Codex 安排执行与验收。
+3. **确认完整契约后执行**。你明确拍板后，AGY 按 [dispatch 冷层](.agents/skills/dispatch/references/release-handoff.md) 用 Orca 一步全交接给 Codex。默认在当前工作区原位接力。收到交接回执后原 AGY 停止，Codex 安排执行与验收。
 4. **随时查看用量**。手动运行 `conflux usage`，查看最近五小时的派单量、下一次 AGY 派单是否允许，以及可用的会话用量数据。
 5. **在新会话续跑**。里程碑验收后，协调者发布并读回交接单。新会话核对 Orca 中的 Run、Task 和 Dispatch，再按 `Next` 继续。
 
@@ -102,11 +102,13 @@ conflux usage
 
 | 角色 | 职责与约束 |
 | --- | --- |
-| 协调者（AGY / Orca 内 Gemini） | 负责日常需求对话、打磨期协调。显式指定的 AGY 审查派单受 5h 滚动限额约束。冻结后一步全交接给 Codex。 |
+| 协调者（AGY / Orca 内 Gemini） | 负责日常需求对话、打磨期协调。不承接长等待协调，且不同时承担协调与审查；AGY 审查派单受 5h 滚动限额约束。冻结后一步全交接给 Codex。 |
 | 执行期协调者（Codex） | 负责定契约、做决策和验收。可读 ≤6 个已知文件或执行单条轻量只读检查。联网、扫仓或全量测试先派 DSH。250K 软提示后优先在阶段收口交接。拟派 AGY 前，当前窗口的计数须满足 `2 × (AGY + 1) < Codex`。 |
 | DSH（DeepSeek Harness） | 做只读调研和客观验收。冻结后也可在干净工作区做小范围机械改动，并附 `git status`。只给一次机会，证据不足或失败即转 Codex。 |
 | Codex | 承担主要实施，包括语义设计、多文件改造、文案、演示文稿和科研。 |
 | Claude | 用于定点审查或重大裁决，默认拒绝。本轮明确点名 Claude、Claude Code 或 cc 且意图清晰时免二次确认，仍通过 `--authorize-paid` 记账。协调者主动提议或意图模糊时走 Orca 确认门。 |
+
+工作区选型：默认使用 `--worktree current`，覆盖所有只读任务和单写者串行任务；协调者在 `current` 严格不写。仅当 ≥2 个可写 worker 并行修改同一 Git 仓，或当前工作区有未提交改动需隔离时，使用 `--worktree new-child`。日常禁用无父级的 `new-top-level` 和 `orca worktree create --no-parent`，除非用户显式要求跨仓或独立长期分支。
 
 #### 打磨与冻结
 
@@ -115,7 +117,7 @@ conflux usage
 冻结需要四项齐备：含依赖关系和工作区的任务图、由协调者持有的验收标准、执行安全红线、按共用规则执行的 Claude 点名授权策略。冻结确认单须写明小修、中等或发版档位，冻结后协调者不得自行降档。涉及不可逆外写（push/PR/发版等）、权限与安全边界、付费闸门或核心规则大改时至少为中等，不得归为小修或跳过独立审查。实际发版须走发版档。小修仍须经 DSH 初筛，不安排独立审查须在冻结确认单写明原因。中等包含实施与一次独立语义审查，实施者自检与实测均通过后可并行派发 DSH 初筛与审查，初筛转红则审查作废。发版走全流程。
 
 先判熔断。触及返工熔断条件时立即 `gate-create` 停机，不自动升级派单。熔断条件包括触及红线、同一指纹连续 2 次未消、已修指纹复现、旧指纹连续 2 轮未净减少、用尽总返工预算仍未通过。
-中等及以上未触发熔断时，默认由独立新上下文 Codex 做只读语义审查，实行审写分离。用户显式指定 Antigravity 时，`conflux dispatch --agent antigravity` 仍须通过 5h 配比硬门禁：`agy_allowed_next: true` 且计入候选后 `2 × AGY_calls < Codex_calls`。用户本轮点名 Claude 时按自主推进 Skill 的授权规则执行。
+中等及以上未触发熔断时，默认由 AGY 只读 worker 合并完成一次独立语义审查，实行审写分离。`conflux dispatch --agent antigravity` 须通过 5h 配比硬门禁：`agy_allowed_next: true` 且计入候选后 `2 × AGY_calls < Codex_calls`；门禁不满足时回退独立新上下文 Codex 只读审查。用户本轮点名 Claude 时按自主推进 Skill 的授权规则执行。
 串行审查时，在审查单内联同一快照的 DSH 实测证据和改动清单。AGY / Claude 的只读审查单禁止传 `/tmp` 或工作区外证据路径。并行审查结论暂定，协调者核对同一快照的 DSH 回执后方可验收；DSH 缺证据或转红均不得验收，转红时该审查作废。
 审查核对多退出路径与异步竞态的状态顺序、外部输入（含 JSON `null`）与类型边界，以及跨 2 处及以上文档与代码的规则一致性。AGY 一律以内联 `worker_done` 回报交付（≤10 行），由协调者按需保存详情。其他模型结论 ≤10 行时内联，>10 行时落文件，回报仅附摘要和路径。DSH 初筛文件保存实测输出。
 
@@ -127,7 +129,7 @@ conflux usage
 
 | 档位 | 做法 |
 | --- | --- |
-| 硬隔离 | Codex 协调端用 `-s read-only -a never`，也可用只读工作区或只读挂载。执行者使用独立可写工作区。 |
+| 硬隔离 | Codex 协调端用 `-s read-only -a never`，也可用只读工作区或只读挂载。执行者按工作区选型规则使用可写工作区。 |
 | 辅助检测 | Gemini CLI 可手工安装 `BeforeTool` 示例并保留 Orca hook。间接写入依靠工作区权限兜底。 |
 | 软约束 | Antigravity、SSH 和 WSL 协调端遵守会话规则，能隔离时优先用硬隔离。 |
 
@@ -228,7 +230,7 @@ conflux handoff verify --dir handoffs --file handoff.md
 
 | 术语 | 含义 |
 | --- | --- |
-| AGY / Codex / DSH | Antigravity 负责打磨期协调，Codex 负责执行期协调、实施或独立审查，DeepSeek Harness 负责调研与客观验收。 |
+| AGY / Codex / DSH | Antigravity 负责打磨期协调或独立审查，Codex 负责执行期协调、实施或回退审查，DeepSeek Harness 负责调研与客观验收。 |
 | 五小时滚动窗口 | 从查询时间往前推五小时，左端点排除，右端点包含。 |
 | `dispatchId` | Orca 派单回执中的唯一标识，用于账本去重和对照执行结果。 |
 | `handoff` / `Next` | 记录跨会话接手信息的文件 / 接手后的具体下一步。 |

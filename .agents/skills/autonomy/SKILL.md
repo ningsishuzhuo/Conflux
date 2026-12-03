@@ -20,7 +20,7 @@ description: "打磨、冻结和验收协作任务，用于继续推进、深度
    - 派发实施或验收单前，必读 `references/review-checklists.md` 对应场景段和通用段。
    - 遇 400/401/403 或 `api_error`、409/429/502 重试、Claude gate、打回收口细则、冻结确认与结案格式、冻结期进化记录、handoff/release 异常、外部工具未覆盖报错或外部写未决项时，必读 `references/edge-cases.md` 对应段。
    - 读取成功后才继续。冷层缺失、不可读或找不到对应段落时，停止相关动作并报告。
-3. 实施单要求交付前自检与实测。验收包括 DSH 客观初筛与冻结契约约定的独立语义审查，使用同一产物快照和冻结验收标准。审写分离，DSH 初筛不可替代独立语义审查。按实测输出与本次 Task/Dispatch ID 对应的 `worker_done` 验收，缺证据标未验证。
+3. 实施单要求交付前自检与实测。验收包括 DSH 客观初筛与冻结契约约定的独立语义审查；中等及以上未触发熔断时默认 AGY 只读审查，`agy_allowed_next: true` 门禁不满足则回退独立新上下文 Codex，使用同一产物快照和冻结验收标准。审写分离，DSH 初筛不可替代独立语义审查。按实测输出与本次 Task/Dispatch ID 对应的 `worker_done` 验收，缺证据标未验证。
 4. Orca 托管会话或终端内省略 `--from`，由 Orca 自动识别调用方，靠原生 `worker_done` 唤醒。
    禁止 schedule 定时检查和阻塞轮询。
    仅在用户唤回或恢复会话时做一次 `inbox` + `worker-list` 对账并按 `dispatchId` / `messageId` 去重；`mode: terminal` 的 TUI worker 可按冷层做 1 次首启核验。
@@ -40,7 +40,9 @@ description: "打磨、冻结和验收协作任务，用于继续推进、深度
 ## 跨仓规则
 
 协调者通过 Conflux 与 Orca 按契约推进，协调稿存放于业务仓库外的会话 scratch。
-冻结后由 Codex 协调者负责契约、决策和验收，执行者在独立授权工作区交付。
+冻结后由 Codex 协调者负责契约、决策和验收，AGY 不承接长等待协调，且不同时承担协调与审查。
+
+默认使用 `--worktree current`，覆盖所有只读任务和单写者串行任务；协调者在 `current` 严格不写。仅当 ≥2 个可写 worker 并行修改同一 Git 仓，或当前工作区有未提交改动需隔离时，使用 `--worktree new-child`。日常禁用无父级的 `new-top-level` 和 `orca worktree create --no-parent`，除非用户显式要求跨仓或独立长期分支。
 
 - 开场对齐 PR、发版或本地收尾，并冻结外写的唯一目标、参数和执行者。参数或目标变化时重新确认。
 - AGY 与 Orca 内 Gemini 同为打磨协调者。冻结后一步全交接给 Codex，原协调者停止。

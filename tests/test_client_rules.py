@@ -37,16 +37,28 @@ class ClientRulesTests(unittest.TestCase):
         for marker in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
             self.assertNotIn(marker, hot)
 
-    def test_review_default_and_explicit_agy_gate_match(self):
+    def test_review_default_and_agy_gate_match(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8").split("**v0.1.0**")[0]
         review = (SKILLS / "autonomy/references/review-checklists.md").read_text(encoding="utf-8")
         for source in (readme, review):
             for marker in ("agy_allowed_next", "2 × AGY_calls < Codex_calls",
-                           "默认由独立新上下文 Codex", "显式指定 Antigravity",
+                           "默认由 AGY 只读 worker", "回退独立新上下文 Codex",
                            "串行审查时，在审查单内联同一快照的 DSH 实测证据"):
                 self.assertIn(marker, source)
-            self.assertNotIn("默认由 AGY", source)
             self.assertNotIn("恢复优先派 AGY", source)
+
+    def test_worktree_policy_is_consistent(self):
+        for path in (SKILLS / "autonomy/SKILL.md", SKILLS / "dispatch/SKILL.md",
+                     SKILLS / "dispatch/references/release-handoff.md", ROOT / "README.md",
+                     ROOT / "docs/design.md", ROOT / "docs/cli-contract.md"):
+            source = path.read_text(encoding="utf-8")
+            for marker in ("--worktree current", "--worktree new-child", "≥2 个可写 worker",
+                           "未提交改动需隔离", "new-top-level", "除非用户显式要求"):
+                self.assertIn(marker, source, str(path))
+        handoff = (SKILLS / "dispatch/references/release-handoff.md").read_text(encoding="utf-8")
+        self.assertIn("orca agent launch --agent codex --worktree active --focus", handoff)
+        dispatch = (SKILLS / "dispatch/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("orca terminal create --worktree path:<dir>", dispatch)
 
     def test_coordinator_limits_appear_at_both_entry_points(self):
         for path in (ROOT / "AGENTS.md", SKILLS / "autonomy/SKILL.md"):

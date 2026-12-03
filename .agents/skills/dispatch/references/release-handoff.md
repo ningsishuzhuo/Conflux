@@ -20,10 +20,10 @@ conflux evolve resolve --id "$PROPOSAL_ID" --status accepted
 
 AGY 与 Orca 内 Gemini 使用同一流程。参数以本机 Orca `--help` 为准。
 
-- 小修或当前分支原位接力：`orca agent launch --agent codex --worktree active --focus --prompt "<简短契约或路径>" --json`
-- 中等及以上或多文件隔离：`orca worktree create --name <name> --no-parent --agent codex --activate --prompt "<简短契约或路径>" --json`
+- 默认原位接力：`orca agent launch --agent codex --worktree active --focus --prompt "<简短契约或路径>" --json`
+- 默认使用 `--worktree current`，覆盖所有只读任务和单写者串行任务；协调者在 `current` 严格不写。仅当 ≥2 个可写 worker 并行修改同一 Git 仓，或当前工作区有未提交改动需隔离时，使用 `--worktree new-child`。日常禁用无父级的 `new-top-level` 和 `orca worktree create --no-parent`，除非用户显式要求跨仓或独立长期分支。
 
-两命令均无 `--prompt-file`。
+上述接力命令无 `--prompt-file`。
    短单行契约可内联到 `--prompt`，长或多行契约先写入会话 scratch 文件，再以绝对路径作为 `--prompt` 参数，禁用 heredoc。
    确认交接回执为 `journaled` 或 `handed-to-terminal` 后，原 AGY 停止，控制权完全移交 Codex。
    这是单层协调者接力。

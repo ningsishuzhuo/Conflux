@@ -27,7 +27,11 @@ python3 conflux.py dispatch --policy <path> --agent <agent> --profile <profile>
 - Antigravity 派单必须传入 `--ledger`。缺少该参数时退出码为 2，且不会调用 Orca。调用前只读检查 `now - 5h < ts <= now` 内去重派单。Antigravity 仅在 `2 * (agy_calls + 1) < codex_calls` 时放行，否则返回 2。其他代理照常派单，DSH、Claude 等只计审计。成功回执落账时重新获取同目录 `<账本文件名>.lock` 的排他锁。
 - `--now` 默认当前 UTC，可传 ISO 8601 固定时钟。账本不存在时视为空。不可解析的账本行会跳过并向 stderr 告警。账本追加失败时将原因写到 stderr，保留 Orca 退出码。
 
-冻结后 AGY 使用 [Orca 一步全交接](../.agents/skills/dispatch/references/release-handoff.md) 将协调权移交 Codex。中等及以上未触发熔断时，默认由独立新上下文 Codex 做只读语义审查，实行审写分离。用户显式指定 Antigravity 时，`conflux dispatch --agent antigravity` 仍须通过 5h 配比硬门禁：`agy_allowed_next: true` 且计入候选后 `2 × AGY_calls < Codex_calls`。用户本轮点名 Claude 时按自主推进 Skill 的授权规则执行。
+冻结后 AGY 使用 [Orca 一步全交接](../.agents/skills/dispatch/references/release-handoff.md) 将协调权移交 Codex。中等及以上未触发熔断时，默认由 AGY 只读 worker 合并完成一次独立语义审查，实行审写分离。`conflux dispatch --agent antigravity` 须通过 5h 配比硬门禁：`agy_allowed_next: true` 且计入候选后 `2 × AGY_calls < Codex_calls`；门禁不满足时回退独立新上下文 Codex 只读审查。用户本轮点名 Claude 时按自主推进 Skill 的授权规则执行。
+
+AGY 不承接长等待协调，且不同时承担协调与审查。冻结后协调权归 Codex。
+
+工作区选型：默认使用 `--worktree current`，覆盖所有只读任务和单写者串行任务；协调者在 `current` 严格不写。仅当 ≥2 个可写 worker 并行修改同一 Git 仓，或当前工作区有未提交改动需隔离时，使用 `--worktree new-child`。日常禁用无父级的 `new-top-level` 和 `orca worktree create --no-parent`，除非用户显式要求跨仓或独立长期分支。
 
 Orca 托管聊天和终端可省略 `--from`。原生外部客户端须建立专用锚点并在 `--` 后传入 `--from <handle>`。若省略参数且 Orca 非零退出并在 stdout 或 stderr 报告 `no_active_sender_terminal`，Conflux 保留输出与退出码，并在 stderr 追加锚点指引。
 
