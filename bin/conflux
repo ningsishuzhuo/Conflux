@@ -19,11 +19,13 @@ case "${1-}" in
         policy_set=false
         ledger_set=false
         brain_set=false
+        log_set=false
         while [[ $# -gt 0 && $1 != -- ]]; do
             case "$1" in
                 --policy|--policy=*) policy_set=true ;;
                 --ledger|--ledger=*) ledger_set=true ;;
                 --agy-brain-dir|--agy-brain-dir=*) brain_set=true ;;
+                --agy-log-dir|--agy-log-dir=*) log_set=true ;;
             esac
             options+=("$1")
             shift
@@ -43,6 +45,18 @@ case "${1-}" in
             for brain_dir in "${brain_dirs[@]}"; do
                 if [[ -n "$brain_dir" && -d "$brain_dir" ]]; then
                     options+=(--agy-brain-dir "$brain_dir")
+                fi
+            done
+        fi
+        if [[ "$command" == usage && "$log_set" == false ]]; then
+            if [[ -n "${CONFLUX_AGY_LOG_DIR:-}" ]]; then
+                IFS=: read -r -d '' -a log_dirs < <(printf '%s\0' "$CONFLUX_AGY_LOG_DIR")
+            else
+                log_dirs=("$HOME/.gemini/antigravity-cli/log" "$HOME/.gemini/antigravity/log")
+            fi
+            for log_dir in "${log_dirs[@]}"; do
+                if [[ -n "$log_dir" && -d "$log_dir" ]]; then
+                    options+=(--agy-log-dir "$log_dir")
                 fi
             done
         fi

@@ -40,16 +40,17 @@ Orca 托管聊天和终端可省略 `--from`。原生外部客户端须建立专
 ## usage
 
 ```text
-python3 conflux.py usage --ledger <path> [--codex-jsonl <path> ...] [--agy-brain-dir <path> ...] [--session <id>] [--now <iso8601>]
+python3 conflux.py usage --ledger <path> [--codex-jsonl <path> ...] [--agy-brain-dir <path> ...] [--agy-log-dir <path> ...] [--session <id>] [--now <iso8601>]
 ```
 
 - 只读输出一个 JSON 对象，含 `window_hours`、`agy_calls`、`codex_calls`、`other_calls`、`agy_allowed_next` 和 `metric_kind`（`conflux_dispatch_proxy`）。
 - `paid_calls` 统计 `billing == "paid"` 的派单，仅用于观测。 `total_dispatches` 统计全部派单。窗口为 `now - 5h < ts <= now`，按 dispatch ID 去重，重复 ID 取窗口内账本最后一条记录。
 - 可重复指定 `--agy-brain-dir`，按解析后的目录路径去重，并扫描 `<dir>/*/.system_generated/logs/transcript.jsonl`，对 `created_at` 落在同一窗口的 `PLANNER_RESPONSE` 计量，跳过损坏行与非法时间。实时查询跳过 mtime 早于窗口的文件，固定 `--now` 查询读取历史文件。
-- `agy_coordinator` 包含整数 `sessions`（活跃会话数）、`turns`、`input_tokens`、`cache_read_tokens`、`output_tokens`、`total_tokens`（三类 token 之和）和 `max_turn_context_tokens`（各活跃会话时间最新轮的 input + cache read 最大值）。跨目录累加会话、轮次和各类 token，并取最大上下文值。所有显式目录均无活跃轮或不存在时各计数为 0。`cache_hit_ratio` 按 `round(cache_read_tokens / (input_tokens + cache_read_tokens), 4)` 计算，零分母为 0.0。`non_cache_tokens` 为输入加输出，仅用于观测。`session_contexts` 以日志目录中的稳定会话 ID 为键，值为窗口内最新有效轮次的 input + cache read。同名会话跨目录按轮次时间戳取最新，文件修改时间仅用于实时模式剪枝。省略 `--session` 时沿用全局 `max_turn_context_tokens`。指定非空白 `--session <id>` 时，增加 `session` 和 `session_context_tokens`（未知 ID 为 0），并仅依据后者判断交接。空白 ID 退出码为 2，未读取 AGY 日志时也可指定会话，仍省略 `agy_coordinator`。适用的上下文达到 250000 时增加 `handoff_recommended: true` 并向 stderr 输出一行提示，stdout 仍为 JSON，退出码为 0。低于阈值时省略该字段和提示。
-- `cache_drops` 按同一会话的窗口内时间顺序统计。上一轮 input + cache read 大于 20000、本轮 cache read 小于其一半且 input 大于 15000 时计一次，跨会话累加。五小时 `non_cache_tokens >= 3000000` 时增加 `high_burn_warning: true` 并向 stderr 输出一行软告警。
+- `agy_coordinator` 包含整数 `sessions`（活跃会话数）、`turns`、`input_tokens`、`cache_read_tokens`、`output_tokens`、`total_tokens`（三类 token 之和）和 `max_turn_context_tokens`（各活跃会话时间最新轮的 input + cache read 最大值）。跨目录累加会话、轮次和各类 token，并取最大上下文值。所有显式目录均无活跃轮或不存在时各计数为 0。`cache_hit_ratio` 按 `round(cache_read_tokens / (input_tokens + cache_read_tokens), 4)` 计算，零分母为 0.0。`non_cache_tokens` 为输入加输出，仅用于观测。`session_contexts` 以日志目录中的稳定会话 ID 为键，值为窗口内最新有效轮次的 input + cache read。同名会话跨目录按轮次时间戳取最新，文件修改时间仅用于实时模式剪枝。省略 `--session` 时沿用全局 `max_turn_context_tokens`。指定非空白 `--session <id>` 时，增加 `session` 和 `session_context_tokens`（未知 ID 为 0），并仅依据后者判断交接。空白 ID 退出码为 2，未读取 AGY 日志时也可指定会话，仍省略 `agy_coordinator`。适用的上下文达到 120000 时增加 `handoff_recommended: true` 并向 stderr 输出一行提示，stdout 仍为 JSON，退出码为 0。低于阈值时省略该字段和提示。
+- `cache_drops` 按同一会话的窗口内时间顺序统计。上一轮 input + cache read 大于 20000、本轮 cache read 小于其一半且 input 大于 15000 时计一次，跨会话累加。`cache_drops` 保留总数，`same_model_cache_drops` 和 `model_switch_drops` 分别统计同模型或未知模型、跨模型的骤降。五小时 `non_cache_tokens >= 3000000` 时增加 `high_burn_warning: true` 并向 stderr 输出一行软告警。
 - 直接调用 Python 入口且省略参数时省略 `agy_coordinator`。Unix 与 Windows 安装入口在无显式参数时尝试 `CONFLUX_AGY_BRAIN_DIR`，按平台路径分隔符拆分（Unix 为 `:`，Windows 为 `;`）。未设置或为空时自动发现用户目录下的 AGY CLI `.gemini/antigravity-cli/brain` 和 Desktop `.gemini/antigravity/brain`，只纳入存在的目录。
 - 提供 Codex 会话 JSONL 时增加 `codex_tokens` 数组。同一路径只统计一次，每项含 `path` 和 `status`，成功时含 `total_tokens`。累计值使用窗口起点或之前的最后一条累计记录作基线，单独出现的 `last_token_usage` 按时间戳和总量去重。文件内最早事件晚于窗口起点时按基线 0 计算。若窗口起点或之前有事件、但没有 token_count 记录，窗口内的 token_count 返回 `missing_baseline`。缺基线或累计量回退时分别返回 `missing_baseline`、`counter_reset`。
+- 可重复指定 `--agy-log-dir`，按解析后的目录路径去重，扫描 `acp-server-*.log` 中五小时窗口内的 LLM Monitor 事件。`agy_safety_monitor` 包含整数 `sir_flash_lite_calls`、`stage3_calls`、`stage3_trajectory_chars` 和明确属于监控链路的 `rate_limit_429`；出现限流或 Stage 3 调用至少 5 次时增加 `safety_monitor_warning: true` 并向 stderr 输出软告警。直接调用 Python 入口且未传目录时省略 `agy_safety_monitor`。Unix 与 Windows 安装入口在无显式参数时尝试 `CONFLUX_AGY_LOG_DIR`，按平台路径分隔符拆分（Unix 为 `:`，Windows 为 `;`）；未设置或为空时自动发现用户目录下的 AGY CLI `.gemini/antigravity-cli/log` 和 Desktop `.gemini/antigravity/log`，只纳入存在的目录。
 
 ## wait
 

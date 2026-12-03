@@ -63,6 +63,7 @@ conflux usage
 - `CONFLUX_POLICY` 指定策略文件，默认 `~/.config/conflux/policy.json`。
 - `CONFLUX_LEDGER` 指定账本文件，默认 `~/.local/state/conflux/ledger.jsonl`。
 - `CONFLUX_AGY_BRAIN_DIR` 指定 AGY 会话日志根目录，多个目录用系统路径分隔符分隔（macOS 为 `:`）。未设置或为空时会自动发现存在的 CLI 目录 `~/.gemini/antigravity-cli/brain` 和 Desktop 目录 `~/.gemini/antigravity/brain`。
+- `CONFLUX_AGY_LOG_DIR` 指定 AGY 监控日志根目录，多个目录用系统路径分隔符分隔（macOS 为 `:`）。未设置或为空时会自动发现存在的 CLI 目录 `~/.gemini/antigravity-cli/log` 和 Desktop 目录 `~/.gemini/antigravity/log`。
 
 <details>
 <summary>原生 Windows</summary>
@@ -103,7 +104,7 @@ conflux usage
 | 角色 | 职责与约束 |
 | --- | --- |
 | 协调者（AGY / Orca 内 Gemini） | 负责日常需求对话、打磨期协调。不承接长等待协调，且不同时承担协调与审查；AGY 审查派单受 5h 滚动限额约束。冻结后一步全交接给 Codex。 |
-| 执行期协调者（Codex） | 负责定契约、做决策和验收。可读 ≤6 个已知文件或执行单条轻量只读检查。联网、扫仓或全量测试先派 DSH。250K 软提示后优先在阶段收口交接。拟派 AGY 前，当前窗口的计数须满足 `2 × (AGY + 1) < Codex`。 |
+| 执行期协调者（Codex） | 负责定契约、做决策和验收。可读 ≤6 个已知文件或执行单条轻量只读检查。联网、扫仓或全量测试先派 DSH。120K 软提示后优先在阶段收口交接。拟派 AGY 前，当前窗口的计数须满足 `2 × (AGY + 1) < Codex`。 |
 | DSH（DeepSeek Harness） | 做只读调研和客观验收。冻结后也可在干净工作区做小范围机械改动，并附 `git status`。只给一次机会，证据不足或失败即转 Codex。 |
 | Codex | 承担主要实施，包括语义设计、多文件改造、文案、演示文稿和科研。 |
 | Claude | 用于定点审查或重大裁决，默认拒绝。本轮明确点名 Claude、Claude Code 或 cc 且意图清晰时免二次确认，仍通过 `--authorize-paid` 记账。协调者主动提议或意图模糊时走 Orca 确认门。 |
@@ -157,10 +158,10 @@ conflux dispatch --agent codex --profile default --model default --cwd . -- \
 ### `conflux usage` · 查看窗口内用量
 
 ```sh
-conflux usage
+conflux usage [--agy-log-dir <path> ...]
 ```
 
-命令只读输出 JSON。窗口以协调世界时（UTC）计算，取 `now − 5h < ts ≤ now` 的记录，按 `dispatchId` 去重，重复时取窗口内最后一条。
+命令只读输出 JSON。窗口以协调世界时（UTC）计算，取 `now − 5h < ts ≤ now` 的记录，按 `dispatchId` 去重，重复时取窗口内最后一条。`--agy-log-dir` 可重复传入以指定 AGY 监控日志目录；安装入口未显式传入时按 `CONFLUX_AGY_LOG_DIR`（系统路径分隔符分隔）或自动发现的本机 AGY 日志目录读取，直接调用 Python 入口且未传目录时不输出 `agy_safety_monitor`。
 
 | 输出 | 如何解读 |
 | --- | --- |
@@ -169,11 +170,13 @@ conflux usage
 | `agy_allowed_next` | 当前账本可见记录是否允许下一次 AGY 派单。 |
 | `paid_calls`、`total_dispatches` | 付费派单数和全部派单数。 |
 | `agy_coordinator` | 启用 AGY 日志读取时，额外展示协调会话数、轮次、各类 token 计数、`cache_hit_ratio`（缓存读取占输入与缓存读取总量的比例）、`non_cache_tokens`（输入加输出）及 `session_contexts`（会话 ID 到最新上下文 token 数的映射）。 |
+| `cache_drops`、`same_model_cache_drops`、`model_switch_drops` | `cache_drops` 为窗口内缓存骤降总数，`same_model_cache_drops` 与 `model_switch_drops` 分别统计同模型或未知模型、跨模型的骤降。 |
+| `agy_safety_monitor` | 传入 `--agy-log-dir` 时展示五小时窗口内的 `sir_flash_lite_calls`、`stage3_calls`、`stage3_trajectory_chars` 和明确属于监控链路的 `rate_limit_429`；出现限流或 Stage 3 调用至少 5 次时设置 `safety_monitor_warning` 并向 stderr 输出软告警。 |
 | `codex_tokens` | 显式提供 `--codex-jsonl <path>` 时，展示该会话的窗口 token 用量或统计状态。 |
 
 例如，窗口内有 3 次 Codex 派单、0 次 AGY 派单时，`agy_allowed_next` 为 `true`。实际订阅额度以服务商显示为准。
 
-`conflux usage --session <id>` 接受非空白会话 ID。读取 AGY 日志时额外返回 `session` 和 `session_context_tokens`（未知 ID 为 0），仅按该会话判断交接。省略 `--session` 时沿用最大上下文 `max_turn_context_tokens`。适用的上下文达到 `250000` 时返回 `handoff_recommended: true` 并向 stderr 输出软提示。窗口内按会话统计 `cache_drops`。五小时输入加输出达到 `3000000` 时返回 `high_burn_warning: true` 并向 stderr 输出软告警。未读取 AGY 日志时省略 `agy_coordinator`。
+`conflux usage --session <id>` 接受非空白会话 ID。读取 AGY 日志时额外返回 `session` 和 `session_context_tokens`（未知 ID 为 0），仅按该会话判断交接。省略 `--session` 时沿用最大上下文 `max_turn_context_tokens`。适用的上下文达到 `120000` 时返回 `handoff_recommended: true` 并向 stderr 输出软提示。窗口内按会话统计 `cache_drops`。五小时输入加输出达到 `3000000` 时返回 `high_burn_warning: true` 并向 stderr 输出软告警。未读取 AGY 日志时省略 `agy_coordinator`。
 
 ### `conflux wait` · 从原生客户端等待 Orca 派单
 
@@ -243,7 +246,7 @@ conflux handoff verify --dir handoffs --file handoff.md
 | 路径 | 内容 |
 | --- | --- |
 | [`bin/conflux`](bin/conflux)、[`bin/conflux.cmd`](bin/conflux.cmd)、[`install.sh`](install.sh) | Unix 和 Windows 入口、Unix 安装脚本。 |
-| [`conflux.py`](conflux.py)、[`conflux_usage.py`](conflux_usage.py)、[`conflux_handoff.py`](conflux_handoff.py) | 派单与入口分流、用量统计、交接发布和核验。 |
+| [`conflux.py`](conflux.py)、[`conflux_usage.py`](conflux_usage.py)、[`conflux_safety_monitor.py`](conflux_safety_monitor.py)、[`conflux_handoff.py`](conflux_handoff.py) | 派单与入口分流、用量统计、AGY 安全监控、交接发布和核验。 |
 | [`conflux_evolve.py`](conflux_evolve.py) | 记录执行事件、查看和结案改进提案。 |
 | [`policy.json`](policy.json)、[`examples/`](examples/) | 路由示例与客户端配置示例。 |
 | [`.agents/skills/`](.agents/skills/)、[`tests/`](tests/) | 按需技能与自动化测试。 |
@@ -272,7 +275,7 @@ python3 -m unittest discover -s tests -v
 - **v0.5.1** 新增仅依赖 Python 标准库的只读命令 `conflux wait`，并补充与 AGY 等原生客户端双端互通的 Skill 分流约定。
 - **v0.5.2** 新增覆盖 CLI 与 Desktop 的 `conflux usage` 和 80K 告警；`conflux wait` 支持快速失败及 Claude 400/401/403 降级；安装器新增 `install.sh --check` 和 `~/.gemini/skills/` 软链接管理；`conflux evolve` 新增 `friction` 类别；统一 Codex 与 AGY 协调者约定，允许直接读取至多 3 个已知文件。
 - **v0.5.3** 落盘并同步语义审查分级与熔断规则。`conflux wait` 将非整型 `api_error_status` 归一为 `unknown`，防止前置畸形 transcript 块掩盖后续有效故障，并同步 CLI 契约的未结算派单说明。`install.sh` 支持探测 `python3.14`，安装测试通过 `shutil.which` 查找 `dirname`。
-- **v0.6.0** Skill 可跨仓独立使用，统一 AGY / Orca 内 Gemini 打磨流程，允许协调者轻量只读直查。上下文交接改为 250K 软提示并增加 `cache_hit_ratio`。派单前预检 `--ledger` 与锁的可写性，安装新增 `~/.claude/skills/` 目录软链。只读审查内联证据并核对审批邮件副产物。中等及以上默认按额度优先安排 AGY 审查，不足时回退独立 Codex。
+- **v0.6.0** Skill 可跨仓独立使用，统一 AGY / Orca 内 Gemini 打磨流程，允许协调者轻量只读直查。上下文交接改为 120K 软提示并增加 `cache_hit_ratio`。派单前预检 `--ledger` 与锁的可写性，安装新增 `~/.claude/skills/` 目录软链。只读审查内联证据并核对审批邮件副产物。中等及以上默认按额度优先安排 AGY 审查，不足时回退独立 Codex。
 - **v0.6.1** 修复 Windows CI 的 UTF-8 文本读取问题，修复 Skill 指令漂移，并增强 AGY usage 诊断。
 
 项目采用 [MIT License](LICENSE)。

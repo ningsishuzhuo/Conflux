@@ -4,7 +4,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_PATHS = (
-    "conflux.py", "conflux_evolve.py", "conflux_handoff.py", "conflux_usage.py", "conflux_wait.py", "install.sh", "bin/conflux", "policy.json", "README.md", "LICENSE",
+    "conflux.py", "conflux_evolve.py", "conflux_handoff.py", "conflux_usage.py", "conflux_safety_monitor.py", "conflux_wait.py", "install.sh", "bin/conflux", "policy.json", "README.md", "LICENSE",
     "bin/conflux.cmd", ".github/workflows/test.yml",
     "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".agents", "examples",
     "docs/design.md", "docs/cli-contract.md", "docs/release-checklist.md",
@@ -40,6 +40,7 @@ class ReleaseTests(unittest.TestCase):
             ("conflux.py", 200),
             ("conflux_handoff.py", 90),
             ("conflux_usage.py", 150),
+            ("conflux_safety_monitor.py", 150),
             ("conflux_evolve.py", 150),
             ("conflux_wait.py", 150),
         ):

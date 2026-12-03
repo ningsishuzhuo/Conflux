@@ -49,5 +49,6 @@ description: "打磨、冻结和验收协作任务，用于继续推进、深度
 - 扁平派单，worker 禁止再派生。
 - 审写分离。Codex 用硬隔离，AGY 用软约束，Gemini 的 BeforeTool 是可选手动安装示例，保留 Orca hook。
 - Claude 默认拒绝。本轮明确点名 Claude、Claude Code 或 cc 且用途清楚时免二次确认，仍经 `--authorize-paid` 记账。其他情形走 gate。
-- 250K 是阶段收口交接软提示。运行中保持模型、effort 与模式稳定，让 worker 读取大日志或截图并返回摘要。
+- 120K 是阶段收口交接软提示。运行中保持模型、effort 与模式稳定，让 worker 读取大日志或截图并返回摘要。
+- 不在规则或提示词中写“忽略/跳过安全监控”类文案，避免触发 Risk Signal L。
 - 派单与交接只传最小上下文和路径；scratch 记录 Run、Task、Dispatch，运行中续等，恢复时对账防重复派单。

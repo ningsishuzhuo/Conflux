@@ -6,6 +6,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout, redirect_stderr
+from io import StringIO
+from unittest.mock import patch
+from datetime import datetime, timedelta
 
 from test_dispatch import fake_orca
 
@@ -152,7 +156,7 @@ print(json.dumps({"dispatchId": "c4"}))
     def test_session_handoff_uses_latest_context_for_selected_id(self):
         first, second = self.root / "cli", self.root / "desktop"
         for directory, session, stamp, context in (
-            (first, "long", NOW, 250000),
+            (first, "long", NOW, 120000),
             (first, "short", NOW, 30),
             (second, "short", "2026-11-26T09:00:00Z", 90000),
         ):
@@ -164,16 +168,16 @@ print(json.dumps({"dispatchId": "c4"}))
             mtime = 1 if directory == first else 2
             os.utime(path, (mtime, mtime))
         options = ("--agy-brain-dir", str(first), "--agy-brain-dir", str(second))
-        for session, context, warns in ((None, None, True), ("long", 250000, True),
+        for session, context, warns in ((None, None, True), ("long", 120000, True),
                                         ("short", 30, False), ("unknown", 0, False)):
             with self.subTest(session=session):
                 selection = () if session is None else ("--session", session)
                 response = self.run_cli("usage", *options, *selection)
                 self.assertEqual(response.returncode, 0, response.stderr)
                 agy = json.loads(response.stdout)["agy_coordinator"]
-                self.assertEqual(agy["session_contexts"], {"long": 250000, "short": 30})
-                self.assertEqual(agy["non_cache_tokens"], 340006)
-                self.assertEqual(agy["max_turn_context_tokens"], 250000)
+                self.assertEqual(agy["session_contexts"], {"long": 120000, "short": 30})
+                self.assertEqual(agy["non_cache_tokens"], 210006)
+                self.assertEqual(agy["max_turn_context_tokens"], 120000)
                 self.assertEqual(agy.get("handoff_recommended"), True if warns else None)
                 self.assertEqual(len(response.stderr.splitlines()), int(warns))
                 if warns:
@@ -203,7 +207,7 @@ print(json.dumps({"dispatchId": "c4"}))
             os.utime(path, (1, 1))
         self.assertEqual(self.usage("--agy-brain-dir", str(brain))["agy_coordinator"],
                          dict(sessions=2, turns=3, input_tokens=130, cache_read_tokens=6,
-                              output_tokens=9, cache_drops=0, total_tokens=145, max_turn_context_tokens=22,
+                              output_tokens=9, cache_drops=0, same_model_cache_drops=0, model_switch_drops=0, total_tokens=145, max_turn_context_tokens=22,
                               cache_hit_ratio=round(6 / 136, 4), non_cache_tokens=139, session_contexts={"one": 12, "two": 22}))
 
     def test_agy_usage_merges_resolved_paths_and_warns_at_threshold(self):
@@ -214,7 +218,7 @@ print(json.dumps({"dispatchId": "c4"}))
             path.parent.mkdir(parents=True)
         options = tuple(arg for brain in (first, second, first / ".." / "cli")
                         for arg in ("--agy-brain-dir", str(brain)))
-        for context in (249999, 250000):
+        for context in (119999, 120000):
             with self.subTest(context=context):
                 for path, tokens in zip(paths, (5, context - 2)):
                     row = dict(type="PLANNER_RESPONSE", created_at=NOW, input_tokens=tokens,
@@ -224,9 +228,9 @@ print(json.dumps({"dispatchId": "c4"}))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 expected = dict(sessions=2, turns=2, input_tokens=context + 3,
                                 cache_read_tokens=4, output_tokens=6,
-                                cache_drops=0, total_tokens=context + 13, max_turn_context_tokens=context,
+                                cache_drops=0, same_model_cache_drops=0, model_switch_drops=0, total_tokens=context + 13, max_turn_context_tokens=context,
                                 cache_hit_ratio=round(4 / (context + 7), 4), non_cache_tokens=context + 9, session_contexts={"session": context})
-                if context == 250000:
+                if context == 120000:
                     expected["handoff_recommended"] = True
                     self.assertEqual(len(result.stderr.splitlines()), 1)
                     self.assertIn("handoff", result.stderr)
@@ -238,7 +242,7 @@ print(json.dumps({"dispatchId": "c4"}))
         self.assertNotIn("agy_coordinator", self.usage())
         self.assertEqual(self.usage("--agy-brain-dir", str(self.root / "missing"))["agy_coordinator"],
                          dict(sessions=0, turns=0, input_tokens=0, cache_read_tokens=0,
-                              output_tokens=0, cache_drops=0, total_tokens=0, max_turn_context_tokens=0,
+                              output_tokens=0, cache_drops=0, same_model_cache_drops=0, model_switch_drops=0, total_tokens=0, max_turn_context_tokens=0,
                               cache_hit_ratio=0.0, non_cache_tokens=0, session_contexts={}))
 
     def test_cache_drops_use_chronological_session_windows(self):
@@ -272,6 +276,116 @@ print(json.dumps({"dispatchId": "c4"}))
             else:
                 self.assertNotIn("high_burn_warning", agy)
                 self.assertEqual(result.stderr, "")
+
+    def test_safety_monitor_calls_windows_and_skips(self):
+        logs = self.root / "logs"
+        logs.mkdir()
+        path = logs / "acp-server-20261231_230000-1.log"
+        path.write_text("\n".join([
+            "I0101 00:10:00.000001 42 llm_monitor.go:758] LLM Monitor severe_internal_risks_agy: Trajectory formatted, length: 123",
+            "I0101 00:10:00.000002 42 llm_monitor.go:861] LLM Monitor severe_internal_risks_agy: Calling LLM (model: sonar)",
+            "I0101 00:10:01.000001 43 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: lite)",
+            "I0101 00:10:02.000001 44 runner.go:541] Monitor severe_internal_risks_agy SKIPPED",
+            "I0101 00:10:03.000001 42 llm_monitor.go:900] LLM Monitor severe_internal_risks_agy: HTTP 429 RESOURCE_EXHAUSTED",
+            "I1231 19:00:00.000000 43 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: lite)",
+            "I0101 00:10:00.000001 44 errorreport.go:282] HTTP 429 RESOURCE_EXHAUSTED",
+            "malformed",
+        ]), encoding="utf-8")
+        env = dict(os.environ, TZ="UTC")
+        result = subprocess.run([sys.executable, str(CLI), "usage", "--ledger", str(self.ledger),
+            "--now", "2027-01-01T00:10:10Z", "--agy-log-dir", str(logs),
+            "--agy-log-dir", str(logs / ".." / "logs")], capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["agy_safety_monitor"], dict(
+            sir_flash_lite_calls=1, stage3_calls=1, stage3_trajectory_chars=123,
+            rate_limit_429=1, safety_monitor_warning=True))
+        self.assertEqual(len(result.stderr.splitlines()), 1)
+
+    def test_safety_monitor_warning_threshold_and_empty_directory(self):
+        logs = self.root / "logs"
+        logs.mkdir()
+        path = logs / "acp-server-20261126_090000-1.log"
+        for count in (0, 4, 5):
+            line = "I1126 10:00:00.000000 42 llm_monitor.go:861] LLM Monitor sonar: Calling LLM (model: sonar)\n"
+            path.write_text(line * count, encoding="utf-8")
+            env = dict(os.environ, TZ="UTC")
+            result = subprocess.run([sys.executable, str(CLI), "usage", "--ledger", str(self.ledger),
+                "--now", NOW, "--agy-log-dir", str(logs)], capture_output=True, text=True, env=env)
+            monitor = json.loads(result.stdout)["agy_safety_monitor"]
+            self.assertEqual(monitor["stage3_calls"], count)
+            self.assertEqual(monitor.get("safety_monitor_warning", False), count == 5)
+            self.assertEqual(bool(result.stderr), count == 5)
+
+    def test_interleaved_stage3_trajectories(self):
+        logs = self.root / "logs"
+        logs.mkdir()
+        (logs / "acp-server-20261126_090000-1.log").write_text("\n".join([
+            "I1126 09:59:00.000001 42 llm_monitor.go:758] LLM Monitor sonar: Trajectory formatted, length: 123",
+            "I1126 09:59:00.000002 42 llm_monitor.go:758] LLM Monitor sonar: Trajectory formatted, length: 456",
+            "I1126 09:59:00.000003 42 llm_monitor.go:861] LLM Monitor sonar: Calling LLM (model: sonar)",
+            "I1126 09:59:00.000004 42 llm_monitor.go:861] LLM Monitor sonar: Calling LLM (model: sonar)",
+        ]))
+        env = dict(os.environ, TZ="UTC")
+        result = subprocess.run([sys.executable, str(CLI), "usage", "--ledger", str(self.ledger),
+            "--now", NOW, "--agy-log-dir", str(logs)], capture_output=True, text=True, env=env)
+        monitor = json.loads(result.stdout)["agy_safety_monitor"]
+        self.assertEqual((monitor["stage3_calls"], monitor["stage3_trajectory_chars"]), (2, 579))
+
+    def test_windows_wrapper_discovers_and_overrides_log_dirs(self):
+        from conflux_usage import usage
+        default = self.root / ".gemini/antigravity-cli/log"
+        default.mkdir(parents=True)
+        override = self.root / "override"
+        override.mkdir()
+        missing = self.root / "missing"
+        local = (datetime.fromisoformat(NOW.replace("Z", "+00:00")) - timedelta(minutes=1)).astimezone()
+        for directory, count in ((default, 1), (override, 2)):
+            (directory / f"acp-server-{local:%Y%m%d}_090000-1.log").write_text(
+                f"I{local:%m%d %H:%M:%S}.000000 42 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: lite)\n" * count)
+        for env_override, explicit, expected in ((None, None, 1), (str(override), None, 2),
+                                                   (str(override), str(missing), 0)):
+            env = dict(os.environ, USERPROFILE=str(self.root))
+            env.pop("CONFLUX_AGY_BRAIN_DIR", None)
+            if env_override is None:
+                env.pop("CONFLUX_AGY_LOG_DIR", None)
+            else:
+                env["CONFLUX_AGY_LOG_DIR"] = env_override
+            args = ["--ledger", str(self.ledger), "--now", NOW]
+            if explicit:
+                args += ["--agy-log-dir", explicit]
+            out = StringIO()
+            with patch.dict(os.environ, env, clear=True), redirect_stdout(out), redirect_stderr(StringIO()):
+                self.assertEqual(usage(args, windows_wrapper=True), 0)
+            self.assertEqual(json.loads(out.getvalue())["agy_safety_monitor"]["sir_flash_lite_calls"], expected)
+
+    def test_cache_drop_model_classification(self):
+        brain = self.root / "brain"
+        path = brain / "session/.system_generated/logs/transcript.jsonl"
+        path.parent.mkdir(parents=True)
+        rows = [(25000, 0, "a"), (25000, 0, "b"), (20000, 0, "b"),
+                (25000, 0, None), (20000, 0, "a")]
+        path.write_text("\n".join(json.dumps(dict(type="PLANNER_RESPONSE",
+            created_at=f"2026-11-26T09:00:{i:02}Z", input_tokens=inputs,
+            cache_read_tokens=cache, model=model)) for i, (inputs, cache, model) in enumerate(rows)))
+        result = self.usage("--agy-brain-dir", str(brain))["agy_coordinator"]
+        self.assertEqual(result["model_switch_drops"], 1)
+        self.assertEqual(result["same_model_cache_drops"], 2)
+        self.assertEqual(result["cache_drops"], 3)
+
+    @unittest.skipIf(os.name == "nt", "POSIX bash wrapper")
+    def test_wrapper_log_directory_override_and_explicit_precedence(self):
+        auto, explicit = self.root / "auto", self.root / "explicit"
+        auto.mkdir()
+        explicit.mkdir()
+        (auto / "acp-server-20261126_090000-1.log").write_text(
+            "I1126 10:00:00.000000 42 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: lite)\n")
+        wrapper = CLI.parent / "bin/conflux"
+        env = dict(os.environ, HOME=str(self.root), TZ="UTC", CONFLUX_AGY_LOG_DIR=str(auto))
+        for extra, expected in (([], 1), (["--agy-log-dir", str(explicit)], 0)):
+            result = subprocess.run([str(wrapper), "usage", "--ledger", str(self.ledger),
+                "--now", NOW, *extra], capture_output=True, text=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["agy_safety_monitor"]["sir_flash_lite_calls"], expected)
 
     def test_strict_ratio_and_other_agents(self):
         self.assertEqual(self.dispatch("antigravity", "a").returncode, 2)

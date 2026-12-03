@@ -28,3 +28,4 @@ orca orchestration worker-stop --environment local --dispatch "$DISPATCH" --json
 - 沙箱中的 `conflux dispatch` 与 `conflux evolve` 写操作需要 `~/.local/state/conflux/` 写权限，必要时提权。
 - 策略为 `model: default` 时，调用 Orca 省略 `--model`，避免 `modelUnavailable`。
 - AGY 派单按 UTC 最近五小时唯一成功回执计数，计入候选后须满足 `2 × AGY_calls < Codex_calls`。
+- AGY 的 `run_command` 禁写 `&&`、`|`、`;` 或重定向链式 shell。非 Orca 宿主运行 `conflux wait` 等长后台命令时传 `IsDaemon=true`。

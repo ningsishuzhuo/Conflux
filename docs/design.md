@@ -2,7 +2,7 @@
 
 ## 定位
 
-Conflux 是 MIT 许可的开源项目，由 Orca 原生执行底座、Python 标准库薄策略 CLI、跨仓自包含的按需技能（热层 ≤120 行，冷层 ≤150 行）及薄入口组成。面向单人维护，生产代码以非空非注释行计数，由单测校验 `conflux.py` ≤ 200 行、`conflux_handoff.py` ≤ 90 行、`conflux_usage.py` ≤ 150 行、`conflux_evolve.py` ≤ 150 行。路径由调用方传入或从运行环境解析，禁止硬编码个人路径或密钥。
+Conflux 是 MIT 许可的开源项目，由 Orca 原生执行底座、Python 标准库薄策略 CLI、跨仓自包含的按需技能（热层 ≤120 行，冷层 ≤150 行）及薄入口组成。面向单人维护，生产代码以非空非注释行计数，由单测校验 `conflux.py` ≤ 200 行、`conflux_handoff.py` ≤ 90 行、`conflux_usage.py` ≤ 150 行、`conflux_safety_monitor.py` ≤ 150 行、`conflux_evolve.py` ≤ 150 行。路径由调用方传入或从运行环境解析，禁止硬编码个人路径或密钥。
 
 ## 分工与额度
 
@@ -24,7 +24,7 @@ Unix 安装器管理九条软链，包括 Antigravity Desktop 的两条 `~/.gemi
 - `dispatch` 依次执行静态策略与前置检查、原样派发 Orca、成功回执记账。精确匹配 `(agent, profile, model)`，验证工作目录，付费路由须有本次显式授权，拒绝透传参数覆盖已校验的字段。启动映射和透传边界见 [CLI 契约](cli-contract.md)。授权理由与日志均禁止携带密钥。
 - 切片 2 用已落账记录检查窗口。Orca 调用在锁外执行，派单前短暂获取并释放锁，成功拿到 `dispatchId` 后再次加锁，按该 ID 去重并原子追加一行。并行准入可能看到同一账本快照，比例检查按各次准入可见的已完成记录执行。失败或未知原样返回 Orca 输出与退出码，由操作者通过 Orca 原生 `request-show` 与 `--retry-request` 恢复，Conflux 不预记、不冻结、不重放。
 - Orca 独占 Run、Task、Worker、Dispatch 状态、终态、事件和资源回收。协调者以 `worker_done` 主动送达为准，从 Orca 核验终态。同一 runtime 的普通 Run 用 `run-use` 交权，原 owner 先停写，新 owner 回读 owner 和 generation。跨 runtime 固定原 owner，由接手方承接具体 Task。
-- `usage` 只读输出窗口计数和实际比例，并可从指定 Codex JSONL 读取 `token_count`。按会话累计值的变化去重取增量，保留窗前基线，基线缺失或计数回退时标记缺失。Antigravity 从五小时内有效轮次统计输入、缓存读取和输出，并报告缓存命中比例与 250K 上下文交接软提示。
+- `usage` 只读输出窗口计数和实际比例，并可从指定 Codex JSONL 读取 `token_count`。按会话累计值的变化去重取增量，保留窗前基线，基线缺失或计数回退时标记缺失。Antigravity 从五小时内有效轮次统计输入、缓存读取和输出，并报告缓存命中比例与 120K 上下文交接软提示。可重复传入 `--agy-log-dir`，wrapper 默认使用 `CONFLUX_AGY_LOG_DIR`（按系统路径分隔符分隔）或自动发现本机 AGY 日志目录；直接调用未传目录时省略 `agy_safety_monitor`。该字段统计五小时窗口内 `sir_flash_lite_calls`、`stage3_calls`、`stage3_trajectory_chars` 和明确属于监控链路的 `rate_limit_429`；出现限流或 Stage 3 调用至少 5 次时设置 `safety_monitor_warning` 并向 stderr 输出软告警。`cache_drops` 保留总数，`same_model_cache_drops` 和 `model_switch_drops` 分别统计同模型或未知模型、跨模型的骤降。
 - `handoff publish|verify` 接收六行 Markdown，字段依次为标题、ID、Run、Task、Dispatch、Next。按 ID 生成最终文件，限制 ID 为安全文件名。在同目录创建独占临时文件，写入并 flush、fsync，再以 `os.link` 发布，清理临时文件。核验仅消费最终文件并比对字节。同 ID 同内容返回 duplicate，异内容返回 conflict。
 - `evolve record|list|resolve` 在冻结执行期记录事件并审阅本机提案。写操作共用文件锁，各文件经同目录暂存后原子替换。按项目、运行、类别和目标去重，提案按类别和目标聚合。规则或 Skill 的改写须人工冻结。
 - 以本机 Orca CLI 帮助为准，既有回归支持普通本机 Run 和已知请求重放。真实断连、跨身份、legacy、paired server 和终端跨创建者存活列入升级回归。若必须镜像 Orca 生命周期才能支持某个场景，停在原生可确认的边界。
@@ -52,7 +52,7 @@ AGY 不承接长等待协调，且不同时承担协调与审查。冻结后协�
 | 2 · 五小时窗口与只读统计 | `conflux.py`、`tests/test_usage.py` | `python3 -m unittest discover -s tests -p test_usage.py`。覆盖严格比例、窗口端点、零 Codex、并发去重追加、失败及未知回执透传、JSONL 跨窗基线。 | 1 |
 | 3 · 六行交接 | `conflux_handoff.py`、`tests/test_handoff.py` | `python3 -m unittest discover -s tests -p test_handoff.py`。覆盖格式、路径逃逸、读回、并发发布、相同重复和冲突保留。 | 1，共用 CLI 入口 |
 | 4 · 协调写保护与按需技能 | `AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`.agents/skills/dispatch/SKILL.md`、`examples/gemini-before-tool.json`、`tests/test_client_rules.py` | `python3 -m unittest discover -s tests -p test_client_rules.py`。覆盖入口引用、技能触发描述、Gemini 追加示例保留 Orca 条目。 | 1 的派单契约 |
-| 5 · 开源与切换验收 | `README.md`、`LICENSE`、`docs/release-checklist.md`、`tests/test_release.py` | `python3 -m unittest discover -s tests`。检查 MIT 文件、`conflux.py` ≤ 200 行、`conflux_handoff.py` ≤ 90 行、`conflux_usage.py` ≤ 150 行、`conflux_evolve.py` ≤ 150 行及发布文件脱敏，执行下列真机清单与切换演练。 | 2、3、4 |
+| 5 · 开源与切换验收 | `README.md`、`LICENSE`、`docs/release-checklist.md`、`tests/test_release.py` | `python3 -m unittest discover -s tests`。检查 MIT 文件、`conflux.py` ≤ 200 行、`conflux_handoff.py` ≤ 90 行、`conflux_usage.py` ≤ 150 行、`conflux_safety_monitor.py` ≤ 150 行、`conflux_evolve.py` ≤ 150 行及发布文件脱敏，执行下列真机清单与切换演练。 | 2、3、4 |
 
 切片 4 手工验收清单：按照 B1 在真机复验各客户端协调写保护及按需技能入口。该清单独立于 `unittest`。
 

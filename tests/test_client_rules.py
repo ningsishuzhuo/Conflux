@@ -31,7 +31,7 @@ class ClientRulesTests(unittest.TestCase):
 
     def test_core_workflow_is_available_without_repository_rules(self):
         hot = "\n".join(path.read_text(encoding="utf-8") for path in SKILLS.glob("*/SKILL.md"))
-        for marker in ("250K", "≤6", "git status", "DSH", "Gemini", "AGY", "Codex",
+        for marker in ("120K", "≤6", "git status", "DSH", "Gemini", "AGY", "Codex",
                        "--authorize-paid", "scratch", "--spec-file", "worker_done"):
             self.assertIn(marker, hot)
         for marker in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
