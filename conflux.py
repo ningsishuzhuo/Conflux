@@ -1,11 +1,12 @@
 import argparse
-from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait as wait_futures
+from concurrent.futures import Future, FIRST_EXCEPTION, wait as wait_futures
 import json
 import os
 from pathlib import Path
 import signal
 import subprocess
 import sys
+from threading import Thread
 
 
 from conflux_evolve import evolve
@@ -91,6 +92,19 @@ def relay_output(source, destination, record=False):
     return bytes(receipt), found, bool(tail and not tail.endswith(b"\n"))
 
 
+def start_relay(source, destination, record):
+    result = Future()
+
+    def copy():
+        try:
+            result.set_result(relay_output(source, destination, record))
+        except BaseException as error:
+            result.set_exception(error)
+
+    Thread(target=copy, daemon=True).start()
+    return result
+
+
 def run_dispatch(command, cwd, has_ledger, diagnose_sender):
     if not diagnose_sender:
         result = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE if has_ledger else None)
@@ -100,27 +114,32 @@ def run_dispatch(command, cwd, has_ledger, diagnose_sender):
         return result.returncode, result.stdout
 
     with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
-        with ThreadPoolExecutor(max_workers=2) as relay:
+        try:
+            stdout = start_relay(process.stdout, sys.stdout.buffer, has_ledger)
+            stderr = start_relay(process.stderr, sys.stderr.buffer, False)
+            completed, _ = wait_futures((stdout, stderr), return_when=FIRST_EXCEPTION)
+            for future in completed:
+                future.result()
+            receipt, stdout_matched, _ = stdout.result()
+            _, stderr_matched, needs_newline = stderr.result()
+            status = process.wait()
+        except BaseException as error:
+            process.kill()
+            process.wait()
+            if isinstance(error, KeyboardInterrupt):
+                # Bypass stream finalization while a relay may hold a stream lock.
+                if os.name != "nt":
+                    signal.signal(signal.SIGINT, signal.SIG_DFL)
+                    os.kill(os.getpid(), signal.SIGINT)
+                os._exit(130)
+            # Even reporting to stderr can block behind a stalled relay.
+            diagnostic = Thread(target=print, args=(error,),
+                                kwargs={"file": sys.stderr, "flush": True}, daemon=True)
             try:
-                stdout = relay.submit(relay_output, process.stdout, sys.stdout.buffer, has_ledger)
-                stderr = relay.submit(relay_output, process.stderr, sys.stderr.buffer)
-                completed, _ = wait_futures((stdout, stderr), return_when=FIRST_EXCEPTION)
-                for future in completed:
-                    future.result()
-                receipt, stdout_matched, _ = stdout.result()
-                _, stderr_matched, needs_newline = stderr.result()
-                status = process.wait()
-            except BaseException as error:
-                process.kill()
-                process.wait()
-                if isinstance(error, KeyboardInterrupt):
-                    # A relay can still be blocked writing to the caller.
-                    # Skip both executor join and Python stream finalization.
-                    if os.name != "nt":
-                        signal.signal(signal.SIGINT, signal.SIG_DFL)
-                        os.kill(os.getpid(), signal.SIGINT)
-                    os._exit(130)
-                raise
+                diagnostic.start()
+                diagnostic.join(timeout=0.2)
+            finally:
+                os._exit(126)
     if status and (stdout_matched or stderr_matched):
         if needs_newline:
             print(file=sys.stderr)

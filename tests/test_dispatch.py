@@ -218,35 +218,56 @@ class DispatchTests(unittest.TestCase):
                     process.kill()
 
     @unittest.skipIf(os.name == "nt", "requires POSIX signals and pipe selectors")
-    def test_wrapper_sigint_exits_with_unread_stdout(self):
+    def test_wrapper_reaps_child_with_either_output_saturated(self):
+        for saturated_fd in (1, 2):
+            for break_other_stream in (False, True):
+                with self.subTest(saturated_fd=saturated_fd, broken=break_other_stream):
+                    self.check_saturated_output(saturated_fd, break_other_stream)
+
+    def check_saturated_output(self, saturated_fd, break_other_stream):
+        pidfile = self.root / "child.pid"
+        pidfile.unlink(missing_ok=True)
+        release = self.root / "break-output"
+        release.unlink(missing_ok=True)
         self.stub = fake_orca(self.stub,
-            "import os, sys\n"
-            "print(os.getpid(), file=sys.stderr, flush=True)\n"
-            "while True:\n"
-            "    os.write(sys.stdout.fileno(), b'x' * 65536)\n")
+            "import os, threading, time\n"
+            "from pathlib import Path\n"
+            "def saturate():\n"
+            "    while True:\n"
+            f"        os.write({saturated_fd}, b'x' * 65536)\n"
+            f"Path({str(pidfile)!r}).write_text(str(os.getpid()), encoding='utf-8')\n"
+            "threading.Thread(target=saturate, daemon=True).start()\n"
+            f"while not Path({str(release)!r}).exists():\n"
+            "    time.sleep(0.01)\n"
+            f"os.write({3 - saturated_fd}, b'hello')\n"
+            "time.sleep(30)\n")
         command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
                    "--agent", "codex", "--profile", "default", "--model", "example",
                    "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
-            child_pid = None
+            blocked, other = (process.stdout, process.stderr) if saturated_fd == 1 else (process.stderr, process.stdout)
             try:
+                if break_other_stream:
+                    other.close()
                 with selectors.DefaultSelector() as selector:
-                    selector.register(process.stderr, selectors.EVENT_READ)
-                    self.assertTrue(selector.select(timeout=5), "Orca did not report its PID")
-                    child_pid = int(process.stderr.readline())
-                # Wait for the relay to block in its write without draining stdout.
+                    selector.register(blocked, selectors.EVENT_READ)
+                    self.assertTrue(selector.select(timeout=5), "Orca output did not arrive")
+                # Leave the pipe unread so the relay stalls before triggering cleanup.
                 time.sleep(0.2)
-                process.send_signal(signal.SIGINT)
-                self.assertEqual(process.wait(timeout=2), -signal.SIGINT)
+                if break_other_stream:
+                    release.touch()
+                else:
+                    process.send_signal(signal.SIGINT)
+                self.assertEqual(process.wait(timeout=2), 126 if break_other_stream else -signal.SIGINT)
                 with self.assertRaises(ProcessLookupError):
-                    os.kill(child_pid, 0)
+                    os.kill(int(pidfile.read_text(encoding="utf-8")), 0)
             finally:
                 if process.poll() is None:
                     process.kill()
                     process.wait()
-                if child_pid is not None:
+                if pidfile.exists():
                     try:
-                        os.kill(child_pid, signal.SIGKILL)
+                        os.kill(int(pidfile.read_text(encoding="utf-8")), signal.SIGKILL)
                     except ProcessLookupError:
                         pass
 
