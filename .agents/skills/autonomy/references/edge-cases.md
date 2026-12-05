@@ -7,19 +7,20 @@
    原生外部客户端在后台运行 `conflux wait` 时，禁止叠加 45s `schedule` timer。
 - 派发后仅允许挂 1 个一次性 45s timer（`TimerCondition: any`），收到消息即取消。禁止循环轮询或重设第二个 timer。
 - 触发后先运行 `orca orchestration worker-show --dispatch <id> --full --json` 核对状态，禁用 `orca terminal read --json`。完成后用 `worker-read` 查看输出。
-1. `observation.agentWait` 为非空对象表示仅人能回答，立即 `gate-create` 由协调者向用户确认；获用户取消指示后执行 `worker-stop`。停止自动等待，禁止让 worker 调用 `ask`。
-2. 若 terminal 模式的 Claude 在 `worker-show` 仍显示 `working` 且无进展，仅补跑一次纯文本 `orca terminal read --terminal <handle> --screen`（不带 `--json`）。
+- 本节及下节的共同边界：活跃 dispatch 未确认停止前，禁止对同一 task 调用 `gate-create`；只有确认 dispatch 已处于终态后才可建 gate。停止未确认时直接在当前会话向用户报告，不建 gate。
+1. `observation.agentWait` 为非空对象表示仅人能回答，直接在当前会话由协调者向用户确认，活跃 dispatch 停止前禁止对同一 task 调用 `gate-create`；获得指示后执行 `worker-stop`。停止自动等待，禁止让 worker 调用 `ask`。
+2. 以下屏幕检查仅适用于 terminal 模式的 Claude：若 `worker-show` 仍显示 `working` 且无进展，仅补跑一次纯文本 `orca terminal read --terminal <handle> --screen`（不带 `--json`）。
    出现 `429`、`5xx` 或 `retrying` 立即执行下节 API 重试止损。
-   已确认运行且无人工等待信号时结束本轮检查，由原生消息唤醒，禁止轮询或重设 timer。
-   若状态不明，当场仅复查一次 `worker-show`，仍不明即 `gate-create`，禁止继续轮询或擅自停止、重派。
-3. 仅当完整回执的 `worker.state` 为 `failed` 且 `worker.lastError` 或 `worker.effects` 明确证明任务输入未提交时，确认未起跑。`worker.stage: input_accepted` 只证明输入已接收，缺活动证据或 `liveness: unverifiable` 均不足以确认未起跑。
+3. 对所有 terminal worker（包括 DSH 和 Claude），先按第 4 条判断是否已确认未起跑；否则，已确认运行且无人工等待信号时结束本轮检查，由原生消息唤醒，禁止轮询或重设 timer。
+   若状态不明（如 `dsh-tui` 停在初始菜单、未进入工作态且 `agentWait` 为空），当场仅复查一次 `worker-show`；仍无进展时禁止打扰用户、禁止对活跃 dispatch 调用 `gate-create`、禁止 `orca terminal send`。协调者直接执行 `orca orchestration worker-stop --dispatch <id> --environment local --json`；确认停止后，DSH 按「只给 1 次机会」直转 Codex，非 DSH 重派 1 次。停止未确认时直接向用户报告；重派仍失败时先确认该 dispatch 终态，再向用户求助或建 gate，终态未确认则直接报告。
+4. 仅当完整回执的 `worker.state` 为 `failed` 且 `worker.lastError` 或 `worker.effects` 明确证明任务输入未提交时，确认未起跑。`worker.stage: input_accepted` 只证明输入已接收，缺活动证据或 `liveness: unverifiable` 均不足以确认未起跑。
    已确认未起跑时，禁止调用 `orca terminal send` 向其他 agent 终端输入。
-   直接执行 `orca orchestration worker-stop`，确认已停止后，DSH 按 自主推进 Skill「只给 1 次机会」直转 Codex；停止未确认或非 DSH 场景执行 `gate-create`。
+   直接执行 `orca orchestration worker-stop`，确认已停止后，DSH 按 自主推进 Skill「只给 1 次机会」直转 Codex；非 DSH 场景在确认终态后执行 `gate-create`，停止未确认则直接向用户报告。
 
 ## API 重试止损
 Claude 审查或点名咨询出现 `modelWait: retrying`（含 409/429/502/其他 5xx）、400/401/403、模型不可用、网关拒收，或首轮 `is_error: true` / `api_error` 致命错误时，立即 `worker-stop`。
-   若本轮 Claude 用于 Codex 熔断救场，或替补不可用，停止并 `gate-create` 叫人。
-   其余情况直接切全新独立上下文 Codex（免再追问），并在 `worker_done`/交付首行标注 `已自动降级为 Codex（原因：API 重试止损）`。
+   确认停止后，若本轮 Claude 用于 Codex 熔断救场，或替补不可用，`gate-create` 叫人。
+   确认停止后的其余情况直接切全新独立上下文 Codex（免再追问），并在 `worker_done`/交付首行标注 `已自动降级为 Codex（原因：API 重试止损）`；停止未确认时直接向用户报告。
 
 ## Claude gate 与内联审查
 按 自主推进 Skill 判断本次授权；需要确认时以 `gate-create` 绑定本次任务与用途。内联 DSH 摘要，标明审阅对象及其版本，禁业务/仓库 shell 与扫仓，仅放行最后的 `worker_done`，总输出 ≤ 25 行，回执摘要 ≤ 20 行。

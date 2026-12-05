@@ -3,7 +3,7 @@
 [![Tests](https://github.com/ningsishuzhuo/Conflux/actions/workflows/test.yml/badge.svg)](https://github.com/ningsishuzhuo/Conflux/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**状态：Alpha，当前版本 v0.7.0，接口可能调整。**
+**状态：Alpha，当前版本 v0.7.1，接口可能调整。**
 
 Conflux 是一个采用 MIT 许可的开源协作工具，由仅依赖 Python 标准库的轻量命令行工具（CLI）、共用协作规则和按需加载的技能组成。协调者可以用它依据五小时滚动窗口内的非缓存 token 与限流状态控制 Antigravity（AGY）派单，防止误用付费模型，并把已验收的任务交给新会话继续推进。Conflux 检查派单、记录成功回执和核验交接文件，任务执行与会话生命周期由 [Orca](https://github.com/stablyai/orca) 负责。
 
@@ -270,6 +270,7 @@ Conflux 负责派单准入、成功回执记账、只读统计及交接文件。
 python3 -m unittest discover -s tests -v
 ```
 
+- **v0.7.1** 修复 Windows CI 测试的 UTF-8 编码与跨平台假 `orca` 适配；TUI 首启卡滞时由协调者自主止损并转派。
 - **v0.7.0** 引入 AGY 五小时非缓存 token 门禁与 429 安全监控，对损坏日志头等不可用数据执行严格 fail-closed；统一极轻全程协调和权威规则，精简 Skill，以 `friction.md` 便利贴取代 `conflux evolve`，加入 80K `compact_suggested` 与入口 Python ≥3.10 自动选择。
 - **v0.1.0** 发布 Alpha，提供派单准入、五小时窗口和交接命令。
 - **v0.2.0** 加入默认 DSH 路由和按需自主推进技能。**v0.2.1** 收紧派单与自主推进规则，并加入五小时 AGY 协调会话 token 统计。

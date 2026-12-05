@@ -52,7 +52,7 @@ class ClientRulesTests(unittest.TestCase):
         for marker in ("Review Scope Freeze", "禁止单方面扩项", "pending_frictions", "./install.sh --check"):
             self.assertIn(marker, edge)
         self.assertLessEqual(len(dispatch.splitlines()), 35)
-        self.assertLessEqual(len((SKILLS / "autonomy/SKILL.md").read_text().splitlines()), 60)
+        self.assertLessEqual(len((SKILLS / "autonomy/SKILL.md").read_text(encoding="utf-8").splitlines()), 60)
 
     def test_coordinator_limits_appear_at_both_entry_points(self):
         for path in (ROOT / "AGENTS.md", SKILLS / "autonomy/SKILL.md"):

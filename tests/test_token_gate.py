@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from test_env import isolated_env
+from test_dispatch import fake_orca
 
 CLI = Path(__file__).resolve().parents[1] / 'conflux.py'
 NOW = '2026-11-26T10:00:00Z'
@@ -19,13 +20,14 @@ class TokenGateTests(unittest.TestCase):
             (root / 'sessions' / 'session.jsonl').write_text(json.dumps({
                 'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {
                     'total_token_usage': {'input_tokens': 100, 'cached_input_tokens': 60,
-                                          'output_tokens': 10}}}}) + '\n')
+                                          'output_tokens': 10}}}}) + '\n', encoding="utf-8")
             policy = root / 'policy'
             policy.write_text(json.dumps({'routes': [{'agent': 'antigravity', 'profile': 'p',
-                'model': 'm', 'billing': 'subscription', 'keep_open_default': False}]}))
-            orca = root / 'orca'
-            orca.write_text('#!/bin/sh\ntouch called\necho "{\\"dispatchId\\":\\"x\\"}"\n')
-            orca.chmod(0o700)
+                'model': 'm', 'billing': 'subscription', 'keep_open_default': False}]}), encoding="utf-8")
+            orca = fake_orca(root / 'orca',
+                "from pathlib import Path\n"
+                "Path('called').touch()\n"
+                "print('{\"dispatchId\":\"x\"}')\n")
             result = subprocess.run([sys.executable, str(CLI), 'dispatch', '--policy', str(policy),
                 '--ledger', str(root / 'ledger'), '--agent', 'antigravity', '--profile', 'p',
                 '--model', 'm', '--cwd', temp, '--now', NOW, '--orca-bin', str(orca),
@@ -37,25 +39,25 @@ class TokenGateTests(unittest.TestCase):
             transcript = root / 'brain/a/.system_generated/logs/transcript.jsonl'
             transcript.parent.mkdir(parents=True)
             transcript.write_text(json.dumps({'type': 'PLANNER_RESPONSE', 'created_at': NOW,
-                                              'input_tokens': 50, 'output_tokens': 0}))
+                                              'input_tokens': 50, 'output_tokens': 0}), encoding="utf-8")
             blocked = subprocess.run(result.args, capture_output=True, text=True, env=isolated_env(root))
             self.assertEqual(blocked.returncode, 2, blocked.stderr)
             self.assertFalse((root / 'called').exists())
             for value in (None, -1, 'bad', True):
                 transcript.write_text(json.dumps({'type': 'PLANNER_RESPONSE', 'created_at': NOW,
-                                                   'input_tokens': value, 'output_tokens': 0}))
+                                                   'input_tokens': value, 'output_tokens': 0}), encoding="utf-8")
                 blocked = subprocess.run(result.args, capture_output=True, text=True, env=isolated_env(root))
                 self.assertEqual(blocked.returncode, 2, blocked.stderr)
                 self.assertFalse((root / 'called').exists())
             for content in ('{broken', 'null', json.dumps({'type': 'PLANNER_RESPONSE', 'created_at': NOW, 'output_tokens': 0}), json.dumps({'type': 'PLANNER_RESPONSE', 'created_at': NOW, 'input_tokens': 0}), json.dumps({'type': 'PLANNER_RESPONSE', 'created_at': None, 'input_tokens': 0, 'output_tokens': 0})):
-                transcript.write_text(content)
+                transcript.write_text(content, encoding="utf-8")
                 blocked = subprocess.run(result.args, capture_output=True, text=True, env=isolated_env(root))
                 self.assertEqual(blocked.returncode, 2, blocked.stderr)
                 self.assertFalse((root / 'called').exists())
             transcript.write_text(json.dumps({'type': 'PLANNER_RESPONSE', 'created_at': NOW,
-                                               'input_tokens': 1, 'output_tokens': 0}))
+                                               'input_tokens': 1, 'output_tokens': 0}), encoding="utf-8")
             (root / 'logs/acp-server-20261126_090000-1.log').write_text(
-                'I1126 09:59:00.000000 44 errorreport.go:282] HTTP 429 RESOURCE_EXHAUSTED\n')
+                'I1126 09:59:00.000000 44 errorreport.go:282] HTTP 429 RESOURCE_EXHAUSTED\n', encoding="utf-8")
             blocked = subprocess.run(result.args, capture_output=True, text=True, env=isolated_env(root))
             self.assertEqual(blocked.returncode, 2, blocked.stderr)
             self.assertFalse((root / 'called').exists())
@@ -72,11 +74,11 @@ class TokenGateTests(unittest.TestCase):
             path = Path(temp) / 'session.jsonl'
             baseline = event('2026-11-26T05:00:00Z', 100, 50, 10)
             current = event(NOW, 200, 120, 20)
-            path.write_text('\n'.join(json.dumps(x) for x in (baseline, current, current)))
+            path.write_text('\n'.join(json.dumps(x) for x in (baseline, current, current)), encoding="utf-8")
             self.assertEqual(session_tokens(path, now, utc), 40)
             for content in ('null', '{bad', json.dumps(event(NOW, 2, 3, 1)),
                             json.dumps(baseline) + '\n' + json.dumps(event(NOW, 1, 0, 1))):
-                path.write_text(content)
+                path.write_text(content, encoding="utf-8")
                 with self.assertRaises((ValueError, TypeError, AttributeError)):
                     session_tokens(path, now, utc)
 
@@ -91,17 +93,17 @@ class TokenGateTests(unittest.TestCase):
             for p in (brain, logs, sessions): p.mkdir()
             transcript = brain / 'a/.system_generated/logs/transcript.jsonl'
             transcript.parent.mkdir(parents=True)
-            transcript.write_text(json.dumps({'type': 'PLANNER_RESPONSE', 'created_at': NOW, 'input_tokens': 50, 'output_tokens': 0}))
-            (sessions / 'one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 50, 'output_tokens': 0}}}}))
+            transcript.write_text(json.dumps({'type': 'PLANNER_RESPONSE', 'created_at': NOW, 'input_tokens': 50, 'output_tokens': 0}), encoding="utf-8")
+            (sessions / 'one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 50, 'output_tokens': 0}}}}), encoding="utf-8")
             result = token_gate([brain], [logs], sessions, now, utc)
             self.assertFalse(result['agy_allowed_next'])
-            transcript.write_text(json.dumps({'type': 'PLANNER_RESPONSE', 'created_at': NOW, 'input_tokens': 49, 'output_tokens': 0}))
+            transcript.write_text(json.dumps({'type': 'PLANNER_RESPONSE', 'created_at': NOW, 'input_tokens': 49, 'output_tokens': 0}), encoding="utf-8")
             self.assertTrue(token_gate([brain], [logs], sessions, now, utc)['agy_allowed_next'])
-            (sessions / 'one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 0, 'output_tokens': 0}}}}))
+            (sessions / 'one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 0, 'output_tokens': 0}}}}), encoding="utf-8")
             self.assertFalse(token_gate([brain], [logs], sessions, now, utc)['agy_allowed_next'])
-            (sessions / 'one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 50, 'output_tokens': 0}}}}))
+            (sessions / 'one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 50, 'output_tokens': 0}}}}), encoding="utf-8")
             with self.assertRaises(ValueError): token_gate([brain], [logs], root / 'missing', now, utc)
-            (logs / "acp-server-20261126_090000-1.log").write_text("I1126 04:00:00.000000 1 file.go:1] old\nI1126 xx:00:00.000000 1 file.go:1] damaged\nHTTP 429\n")
+            (logs / "acp-server-20261126_090000-1.log").write_text("I1126 04:00:00.000000 1 file.go:1] old\nI1126 xx:00:00.000000 1 file.go:1] damaged\nHTTP 429\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 token_gate([brain], [logs], sessions, now, utc)
 
@@ -127,7 +129,7 @@ class TokenGateTests(unittest.TestCase):
             for clock, lines, expected in cases:
                 with self.subTest(clock=clock, lines=lines):
                     stamp = (now - timedelta(hours=6 if clock == '04:00:00' else 1)).astimezone()
-                    log.write_text(f"I{stamp:%m%d %H:%M:%S}.000000 1 file.go:1] event\n{lines}\n")
+                    log.write_text(f"I{stamp:%m%d %H:%M:%S}.000000 1 file.go:1] event\n{lines}\n", encoding="utf-8")
                     if expected is None:
                         with self.assertRaises(ValueError):
                             token_gate([brain], [logs], sessions, now, utc)
@@ -148,7 +150,7 @@ class TokenGateTests(unittest.TestCase):
                 events = [dict(timestamp=NOW, payload=dict(type='token_count', info=None)),
                           dict(timestamp=NOW, payload=dict(type='token_count', info={
                               'total_token_usage': dict(input_tokens=count, output_tokens=1)}))]
-                (sessions / f'{index}.jsonl').write_text('\n'.join(map(json.dumps, events)))
+                (sessions / f'{index}.jsonl').write_text('\n'.join(map(json.dumps, events)), encoding="utf-8")
             result = token_gate([brain], [logs], sessions, now, utc)
             from unittest.mock import patch
             with patch('conflux_token_gate.os.scandir', side_effect=PermissionError('denied')):
@@ -171,7 +173,7 @@ class TokenGateTests(unittest.TestCase):
             root = Path(temp)
             brain, logs, sessions = (root / name for name in ('brain', 'logs', 'sessions'))
             for path in (brain, logs, sessions): path.mkdir()
-            (sessions / 'one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 10, 'output_tokens': 0}}}}))
+            (sessions / 'one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 10, 'output_tokens': 0}}}}), encoding="utf-8")
             scratch = brain / 'a/scratch/node_modules'
             scratch.parent.mkdir(parents=True)
             try:
@@ -195,7 +197,7 @@ class TokenGateTests(unittest.TestCase):
             brain, logs, sessions = (root / name for name in ('brain', 'logs', 'sessions'))
             for path in (brain, logs, sessions): path.mkdir()
             data = root / 'outside.jsonl'
-            data.write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 10, 'output_tokens': 0}}}}))
+            data.write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 10, 'output_tokens': 0}}}}), encoding="utf-8")
             now = datetime(2026, 11, 26, 10, tzinfo=timezone.utc)
             try:
                 for directory in (brain, logs, sessions):
@@ -221,7 +223,7 @@ class TokenGateTests(unittest.TestCase):
             root = Path(temp)
             brain, logs, sessions = (root / name for name in ('brain', 'logs', 'sessions'))
             for path in (brain, logs, sessions): path.mkdir()
-            (sessions / 'one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 10, 'output_tokens': 0}}}}))
+            (sessions / 'one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 10, 'output_tokens': 0}}}}), encoding="utf-8")
             now = datetime(2026, 11, 26, 10, tzinfo=timezone.utc)
             self.assertTrue(token_gate([brain], [logs], sessions, now, utc)['agy_allowed_next'])
             alias = root / 'alias'
@@ -251,13 +253,13 @@ class TokenGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             for name in ('brain', 'logs', 'sessions'): (root / name).mkdir()
-            (root / 'sessions/one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 10, 'output_tokens': 0}}}}))
+            (root / 'sessions/one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 10, 'output_tokens': 0}}}}), encoding="utf-8")
             log = root / 'logs/acp-server-20261126_090000-1.log'
             args = [sys.executable, str(CLI), 'usage', '--ledger', str(root / 'ledger'), '--now', NOW,
                     '--agy-brain-dir', str(root / 'brain'), '--agy-log-dir', str(root / 'logs'),
                     '--codex-sessions-dir', str(root / 'sessions')]
             for line, expected in (('broken HTTP 429', 0), ('I1332 99:99:99.000000 42 monitor.go:1] HTTP 429', 1)):
-                log.write_text(line + '\n')
+                log.write_text(line + '\n', encoding="utf-8")
                 result = subprocess.run(args, capture_output=True, text=True, env=isolated_env(root))
                 data = json.loads(result.stdout)
                 self.assertEqual(data['agy_allowed_next'], not expected)
@@ -265,7 +267,7 @@ class TokenGateTests(unittest.TestCase):
                 if expected:
                     self.assertEqual(data['token_gate_status'], 'unavailable')
                 self.assertEqual(result.stderr.count('AGY safety monitor'), expected)
-            log.write_text('I1126 09:59:00.000000 42 monitor.go:1] LLM Monitor sonar: Calling LLM (model: sonar)\n' * 5)
+            log.write_text('I1126 09:59:00.000000 42 monitor.go:1] LLM Monitor sonar: Calling LLM (model: sonar)\n' * 5, encoding="utf-8")
             result = subprocess.run(args, capture_output=True, text=True, env=isolated_env(root))
             self.assertEqual(json.loads(result.stdout)['agy_safety_monitor']['stage3_calls'], 5)
             self.assertEqual(result.stderr.count('AGY safety monitor'), 1)
@@ -284,8 +286,8 @@ class TokenGateTests(unittest.TestCase):
             rows = [event('2026-11-26T04:59:00Z', {'total_token_usage': total}),
                     event('2026-11-26T05:00:00Z', None), event(NOW, {'last_token_usage': delta}),
                     event(NOW, {'last_token_usage': delta}), event(NOW, {'total_token_usage': None})]
-            path.write_text('\n'.join(map(json.dumps, rows)))
+            path.write_text('\n'.join(map(json.dumps, rows)), encoding="utf-8")
             self.assertEqual(session_tokens(path, now, utc), 15)
-            path.write_text('\n'.join(map(json.dumps, rows[1:])))
+            path.write_text('\n'.join(map(json.dumps, rows[1:])), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, 'missing_baseline'):
                 session_tokens(path, now, utc)

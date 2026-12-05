@@ -374,7 +374,7 @@ print(json.dumps({"dispatchId": "c4"}))
             "I1126 09:59:00.000002 42 llm_monitor.go:758] LLM Monitor sonar: Trajectory formatted, length: 456",
             "I1126 09:59:00.000003 42 llm_monitor.go:861] LLM Monitor sonar: Calling LLM (model: sonar)",
             "I1126 09:59:00.000004 42 llm_monitor.go:861] LLM Monitor sonar: Calling LLM (model: sonar)",
-        ]))
+        ]), encoding="utf-8")
         env = dict(self.env)
         result = subprocess.run([sys.executable, str(CLI), "usage", "--ledger", str(self.ledger),
             "--now", NOW, "--agy-log-dir", str(logs)], capture_output=True, text=True, env=env)
@@ -391,7 +391,7 @@ print(json.dumps({"dispatchId": "c4"}))
         local = (datetime.fromisoformat(NOW.replace("Z", "+00:00")) - timedelta(minutes=1))
         for directory, count in ((default, 1), (override, 2)):
             (directory / f"acp-server-{local:%Y%m%d}_090000-1.log").write_text(
-                f"I{local:%m%d %H:%M:%S}.000000 42 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: lite)\n" * count)
+                f"I{local:%m%d %H:%M:%S}.000000 42 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: lite)\n" * count, encoding="utf-8")
         for env_override, explicit, expected in ((None, None, 1), (str(override), None, 2),
                                                    (str(override), str(missing), 0)):
             env = dict(self.env)
@@ -416,7 +416,7 @@ print(json.dumps({"dispatchId": "c4"}))
                 (25000, 0, None), (20000, 0, "a")]
         path.write_text("\n".join(json.dumps(dict(type="PLANNER_RESPONSE",
             created_at=f"2026-11-26T09:00:{i:02}Z", input_tokens=inputs,
-            cache_read_tokens=cache, model=model)) for i, (inputs, cache, model) in enumerate(rows)))
+            cache_read_tokens=cache, model=model)) for i, (inputs, cache, model) in enumerate(rows)), encoding="utf-8")
         result = self.usage("--agy-brain-dir", str(brain))["agy_coordinator"]
         self.assertEqual(result["model_switch_drops"], 1)
         self.assertEqual(result["same_model_cache_drops"], 2)
@@ -428,7 +428,7 @@ print(json.dumps({"dispatchId": "c4"}))
         auto.mkdir()
         explicit.mkdir()
         (auto / "acp-server-20261126_090000-1.log").write_text(
-            "I1126 10:00:00.000000 42 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: lite)\n")
+            "I1126 10:00:00.000000 42 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: lite)\n", encoding="utf-8")
         wrapper = CLI.parent / "bin/conflux"
         env = dict(self.env, CONFLUX_AGY_LOG_DIR=str(auto))
         for extra, expected in (([], 1), (["--agy-log-dir", str(explicit)], 0)):
@@ -462,10 +462,10 @@ print(json.dumps({"dispatchId": "c4"}))
                                                (0, 0, False, False), (49, 50, True, False)):
             with self.subTest(agy=agy, codex=codex, limited=limited):
                 transcript.write_text(json.dumps(dict(type="PLANNER_RESPONSE", created_at=NOW,
-                                                       input_tokens=agy, output_tokens=0)))
+                                                       input_tokens=agy, output_tokens=0)), encoding="utf-8")
                 counter.write_text(json.dumps(dict(timestamp=NOW, payload=dict(type="token_count",
-                    info=dict(total_token_usage=dict(input_tokens=codex, output_tokens=0))))))
-                log.write_text("I1126 09:59:00.000000 42 monitor.go:1] LLM Monitor sonar: HTTP 429\n" if limited else "")
+                    info=dict(total_token_usage=dict(input_tokens=codex, output_tokens=0))))), encoding="utf-8")
+                log.write_text("I1126 09:59:00.000000 42 monitor.go:1] LLM Monitor sonar: HTTP 429\n" if limited else "", encoding="utf-8")
                 self.assertEqual(self.usage(*opts)["agy_allowed_next"], allowed)
                 receipt = json.dumps({"dispatchId": "gate"}).encode().hex()
                 result = self.run_cli("dispatch", "--policy", str(self.policy), "--agent", "antigravity",

@@ -10,3 +10,4 @@
 | Codex Spec 过重、含沙箱外验收且未对齐 Orca outcome | 27/28 自报 failed | 拆分闭环并按原生语义报告。 |
 | 审查矩阵未冻结范围 | 多轮扩项停机 | 冻结审查范围，新增项经确认或另起单。 |
 | 跨仓只读及联网任务漏派 DSH | 浪费订阅额度 | 按规则优先派 DSH。 |
+| `dsh-tui` 首启停在菜单页，活跃 dispatch 调用 `gate-create` 返回 `task_not_startable` | 首启卡滞且无法建立 gate | 协调者自主停止 worker，确认停止后直转 Codex。 |
