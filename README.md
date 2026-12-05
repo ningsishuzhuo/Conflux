@@ -3,17 +3,17 @@
 [![Tests](https://github.com/ningsishuzhuo/Conflux/actions/workflows/test.yml/badge.svg)](https://github.com/ningsishuzhuo/Conflux/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**状态：Alpha，当前版本 v0.6.1，接口可能调整。**
+**状态：Alpha，当前版本 v0.7.0，接口可能调整。**
 
-Conflux 是一个采用 MIT 许可的开源协作工具，由仅依赖 Python 标准库的轻量命令行工具（CLI）、共用协作规则和按需加载的技能组成。协调者可以用它控制 Antigravity（AGY）在五小时滚动窗口内的派单量，防止误用付费模型，并把已验收的任务交给新会话继续推进。Conflux 检查派单、记录成功回执和核验交接文件，任务执行与会话生命周期由 [Orca](https://github.com/stablyai/orca) 负责。
+Conflux 是一个采用 MIT 许可的开源协作工具，由仅依赖 Python 标准库的轻量命令行工具（CLI）、共用协作规则和按需加载的技能组成。协调者可以用它依据五小时滚动窗口内的非缓存 token 与限流状态控制 Antigravity（AGY）派单，防止误用付费模型，并把已验收的任务交给新会话继续推进。Conflux 检查派单、记录成功回执和核验交接文件，任务执行与会话生命周期由 [Orca](https://github.com/stablyai/orca) 负责。
 
 ## 核心能力与适用场景
 
 如果你已经在 Orca 中用多个客户端协作，需要让协调会话把工作交给合适的执行者，又希望每次派单和交接都有据可查，可以从 Conflux 的三项能力入手。
 
-- **控制订阅消耗与付费准入**。为可用代理配置路由，限制 AGY 派单占比，并要求付费路由携带明确的本次授权。
+- **控制订阅消耗与付费准入**。为可用代理配置路由，检查 AGY 与 Codex 的非缓存 token 配比，并要求付费路由携带明确的本次授权。
 - **按阶段分工**。协调者先和用户对齐方案，再把调研、实施和验收分给不同角色。所有执行者直接向协调者回报，避免多层派单。
-- **跨会话续跑**。用统一格式记录 Orca 标识和下一步。接手会话读回交接单，核对 Orca 状态后继续。
+- **跨会话续跑**。同一 Orca 工作区常规切会话优先使用 Orca 原生交接；需要长期归档、交接至 Orca 之外或锁定未授权的下一步时，可发布并核验交接单。
 
 ## 安装与配置
 
@@ -27,7 +27,7 @@ cd Conflux
 ./install.sh --check
 ```
 
-`--dry-run` 只检查依赖和软链冲突，不写文件。临时测试时可用 `--skip-orca-check` 跳过安装阶段的 Orca 检查，实际派单仍需要 Orca。`--check` 验证九个软链是否正确，无需写入。
+`bin/conflux` 按 `python3`、`python3.14` 至 `python3.10` 的顺序选择首个版本不低于 3.10 的解释器。`--dry-run` 只检查依赖和软链冲突，不写文件。临时测试时可用 `--skip-orca-check` 跳过安装阶段的 Orca 检查，实际派单仍需要 Orca。`--check` 验证九个软链是否正确，无需写入。
 
 安装脚本创建账本目录 `~/.local/state/conflux/`，并建立九个软链。软链直接指向克隆目录，请保留克隆目录及其位置。检测到失效或指向其他位置的软链时，先按提示移除冲突软链，再重跑 `./install.sh`。
 
@@ -62,6 +62,8 @@ conflux usage
 
 - `CONFLUX_POLICY` 指定策略文件，默认 `~/.config/conflux/policy.json`。
 - `CONFLUX_LEDGER` 指定账本文件，默认 `~/.local/state/conflux/ledger.jsonl`。
+- `CONFLUX_CODEX_DIR` 指定 Codex 会话目录，默认 `~/.codex/sessions`。
+- `CONFLUX_FRICTION_FILE` 指定便利贴文件，默认 `~/.local/state/conflux/friction.md`。
 - `CONFLUX_AGY_BRAIN_DIR` 指定 AGY 会话日志根目录，多个目录用系统路径分隔符分隔（macOS 为 `:`）。未设置或为空时会自动发现存在的 CLI 目录 `~/.gemini/antigravity-cli/brain` 和 Desktop 目录 `~/.gemini/antigravity/brain`。
 - `CONFLUX_AGY_LOG_DIR` 指定 AGY 监控日志根目录，多个目录用系统路径分隔符分隔（macOS 为 `:`）。未设置或为空时会自动发现存在的 CLI 目录 `~/.gemini/antigravity-cli/log` 和 Desktop 目录 `~/.gemini/antigravity/log`。
 
@@ -87,7 +89,7 @@ conflux usage
 技能为协调者 AI 提供工作流程和命令规范。CLI 执行准入硬校验、成功回执记账和交接核验，日常由 AI 自动调用。
 
 - [`conflux-autonomy`](.agents/skills/autonomy/SKILL.md) 是日常主入口。在对话中触发 `/conflux-autonomy`，或直接用自然语言提出代码、文案、演示文稿或科研需求。协调者 AI 依次推进预检、打磨、冻结、实施与审写分离验收，最后办理交接。
-- [`conflux-dispatch`](.agents/skills/dispatch/SKILL.md) 用于单次派单和查用量。释放、交接、发版和进化记录按需读 [dispatch 冷层](.agents/skills/dispatch/references/release-handoff.md)。例如，把一项已冻结的测试任务派给 Codex，再核对 Orca 回执。
+- [`conflux-dispatch`](.agents/skills/dispatch/SKILL.md) 用于单次派单和查用量。释放、交接、发版和便利贴按需读 [dispatch 冷层](.agents/skills/dispatch/references/release-handoff.md)。例如，把一项已冻结的测试任务派给 Codex，再核对 Orca 回执。
 
 技能入口位于 `.agents/skills/`，只在相应任务触发时加载。协调者按当前动作加载自主推进技能同级 `references/` 冷层中的场景化验收与异常处理说明。实施或验收派单前读 [审查清单](.agents/skills/autonomy/references/review-checklists.md)，涉及授权门、已覆盖的重试或交接异常时读 [边界情况](.agents/skills/autonomy/references/edge-cases.md)。所需段落无法读取时，停在相关动作并报告。
 
@@ -95,9 +97,9 @@ conflux usage
 
 1. **在对话中提需求**。触发 `/conflux-autonomy`，由协调者检查本机路由、依赖和工作区。
 2. **在打磨期对齐方案**。和协调者明确目标、任务依赖、工作区和验收方式。需要查证时，由协调者派只读调研，再结合证据形成草案。
-3. **确认完整契约后执行**。你明确拍板后，AGY 按 [dispatch 冷层](.agents/skills/dispatch/references/release-handoff.md) 用 Orca 一步全交接给 Codex。默认在当前工作区原位接力。收到交接回执后原 AGY 停止，Codex 安排执行与验收。
+3. **确认完整契约后执行**。你明确拍板后，协调者按任务图派发执行，并安排审写分离验收。上下文达到 80K 时提示主动压缩；达到 120K 软提示或用户主动切会话时，可按 [dispatch 冷层](.agents/skills/dispatch/references/release-handoff.md) 执行一步全交接，收到交接回执后原协调者停止。
 4. **随时查看用量**。手动运行 `conflux usage`，查看最近五小时的派单量、下一次 AGY 派单是否允许，以及可用的会话用量数据。
-5. **在新会话续跑**。里程碑验收后，协调者发布并读回交接单。新会话核对 Orca 中的 Run、Task 和 Dispatch，再按 `Next` 继续。
+5. **在新会话续跑**。里程碑验收通过或同一问题连续两次无收敛时安排交接；同一 Orca 工作区常规切会话优先使用 Orca 原生交接。需要里程碑长期归档、交接至 Orca 之外或显式锁定未授权的 `Next` 边界时，按需发布并核验六行交接单，新会话读取交接单并按 `Next` 续跑。
 
 ### 协作模型
 
@@ -106,7 +108,6 @@ conflux usage
 | 协调者（AGY / Orca 内 Gemini） | 极轻全程协调：需求打磨、定契约、重大决策、派单调度与最终验收结案；独立审查由新上下文承担。 |
 | 主力执行者（Codex） | 负责细节规划、实现、测试、调试、文档起草及回退独立审查。 |
 | DSH（DeepSeek Harness） | 做只读调研和客观验收。冻结后也可在干净工作区做小范围机械改动，并附 `git status`。只给一次机会，证据不足或失败即转 Codex。 |
-| Codex | 承担主要实施，包括语义设计、多文件改造、文案、演示文稿和科研。 |
 | Claude | 用于定点审查或重大裁决，默认拒绝。本轮明确点名 Claude、Claude Code 或 cc 且意图清晰时免二次确认，仍通过 `--authorize-paid` 记账。协调者主动提议或意图模糊时走 Orca 确认门。 |
 
 工作区选型见 [权威规则](.agents/skills/autonomy/references/authoritative-rules.md)。
@@ -167,16 +168,19 @@ conflux usage [--agy-log-dir <path> ...]
 | --- | --- |
 | `window_hours`、`metric_kind` | 窗口长度为 5，指标类型为 `conflux_dispatch_proxy`。 |
 | `agy_calls`、`codex_calls`、`other_calls` | 按代理归类的派单数。 |
+| `agy_non_cache_tokens`、`codex_non_cache_tokens`、`rate_limit_429` | 五小时门禁使用的 AGY、Codex 非缓存 token 和限流次数；数据不可用时可为 `null`，`token_gate_status` 显示状态。 |
 | `agy_allowed_next` | 依据五小时非缓存 token 配比与 429 状态判断是否允许 AGY 派单。 |
 | `paid_calls`、`total_dispatches` | 付费派单数和全部派单数。 |
 | `agy_coordinator` | 启用 AGY 日志读取时，额外展示协调会话数、轮次、各类 token 计数、`cache_hit_ratio`（缓存读取占输入与缓存读取总量的比例）、`non_cache_tokens`（输入加输出）及 `session_contexts`（会话 ID 到最新上下文 token 数的映射）。 |
 | `cache_drops`、`same_model_cache_drops`、`model_switch_drops` | `cache_drops` 为窗口内缓存骤降总数，`same_model_cache_drops` 与 `model_switch_drops` 分别统计同模型或未知模型、跨模型的骤降。 |
 | `agy_safety_monitor` | 传入 `--agy-log-dir` 时展示五小时窗口内的 `sir_flash_lite_calls`、`stage3_calls`、`stage3_trajectory_chars` 和日志中包含 HTTP 429 或 RESOURCE_EXHAUSTED 的行数 `rate_limit_429`；出现限流或 Stage 3 调用至少 5 次时设置 `safety_monitor_warning` 并向 stderr 输出软告警。 |
+| `compact_suggested`、`handoff_recommended`、`high_burn_warning` | 位于 `agy_coordinator` 内，分别在适用上下文达到 80000、120000 及五小时非缓存用量达到 3000000 时出现。 |
+| `pending_frictions` | 便利贴中非空且非标题行的数量；为零或文件不可读时省略。 |
 | `codex_tokens` | 显式提供 `--codex-jsonl <path>` 时，展示该会话的窗口 token 用量或统计状态。 |
 
-五小时内 AGY 非缓存 token 为输入加输出；Codex 非缓存 token 为输入减去缓存输入再加输出。缺少或无法读取数据源、Codex 用量为零、遇到 429 或不满足严格配比时拒绝派单。实际订阅额度以服务商显示为准。
+五小时内 AGY 非缓存 token 为输入加输出；Codex 非缓存 token 为输入减去缓存输入再加输出。缺少或无法读取数据源、数据损坏（包括日志头）、Codex 用量为零、遇到 429 或 AGY 非缓存 token 不严格小于 Codex 时，门禁按 fail-closed 拒绝 AGY 派单。实际订阅额度以服务商显示为准。
 
-`conflux usage --session <id>` 接受非空白会话 ID。读取 AGY 日志时额外返回 `session` 和 `session_context_tokens`（未知 ID 为 0），仅按该会话判断交接。省略 `--session` 时沿用最大上下文 `max_turn_context_tokens`。适用的上下文达到 `120000` 时返回 `handoff_recommended: true` 并向 stderr 输出软提示。窗口内按会话统计 `cache_drops`。五小时输入加输出达到 `3000000` 时返回 `high_burn_warning: true` 并向 stderr 输出软告警。未读取 AGY 日志时省略 `agy_coordinator`。
+`conflux usage --session <id>` 接受非空白会话 ID。读取 AGY 日志时额外返回 `session` 和 `session_context_tokens`（未知 ID 为 0），仅按该会话判断交接。省略 `--session` 时沿用最大上下文 `max_turn_context_tokens`。适用上下文达到 `80000` 时返回 `compact_suggested: true`，低于阈值省略且不输出 stderr；达到 `120000` 时返回 `handoff_recommended: true` 并向 stderr 输出软提示。窗口内按会话统计 `cache_drops`。五小时输入加输出达到 `3000000` 时返回 `high_burn_warning: true` 并向 stderr 输出软告警。未读取 AGY 日志时省略 `agy_coordinator`。
 
 ### `conflux wait` · 从原生客户端等待 Orca 派单
 
@@ -200,7 +204,7 @@ conflux usage [--agy-log-dir <path> ...]
 
 ### `conflux handoff` · 发布并核验交接单
 
-里程碑验收后或准备切换会话时，先写好交接单，再发布到已存在的目录。源文件须为 UTF-8 编码的六行 Markdown，每行有非空内容并以换行符（LF）结尾，最后一行也需要 LF。
+需要里程碑长期归档、交接至 Orca 之外的环境或显式锁定未授权的 `Next` 边界时，可使用此命令。同一 Orca 工作区常规切会话优先使用 Orca 原生交接。使用此命令时，先写好交接单，再发布到已存在的目录并核验。源文件须为 UTF-8 编码的六行 Markdown，每行有非空内容并以换行符（LF）结尾，最后一行也需要 LF。
 
 ```markdown
 # <Title>
@@ -246,7 +250,7 @@ conflux handoff verify --dir handoffs --file handoff.md
 | 路径 | 内容 |
 | --- | --- |
 | [`bin/conflux`](bin/conflux)、[`bin/conflux.cmd`](bin/conflux.cmd)、[`install.sh`](install.sh) | Unix 和 Windows 入口、Unix 安装脚本。 |
-| [`conflux.py`](conflux.py)、[`conflux_usage.py`](conflux_usage.py)、[`conflux_token_gate.py`](conflux_token_gate.py)、[`conflux_safety_monitor.py`](conflux_safety_monitor.py)、[`conflux_handoff.py`](conflux_handoff.py) | 派单与入口分流、用量统计、AGY 安全监控、交接发布和核验。 |
+| [`conflux.py`](conflux.py)、[`conflux_usage.py`](conflux_usage.py)、[`conflux_token_gate.py`](conflux_token_gate.py)、[`conflux_safety_monitor.py`](conflux_safety_monitor.py)、[`conflux_handoff.py`](conflux_handoff.py)、[`conflux_wait.py`](conflux_wait.py) | 派单与入口分流、用量统计、token 门禁、安全监控、交接发布核验和等待派单。 |
 | [`policy.json`](policy.json)、[`examples/`](examples/) | 路由示例与客户端配置示例。 |
 | [`.agents/skills/`](.agents/skills/)、[`tests/`](tests/) | 按需技能与自动化测试。 |
 | [`AGENTS.md`](AGENTS.md)、[`CLAUDE.md`](CLAUDE.md)、[`GEMINI.md`](GEMINI.md) | Conflux 项目说明及 Codex、Claude Code 和 Gemini CLI 的技能入口。 |
@@ -266,6 +270,7 @@ Conflux 负责派单准入、成功回执记账、只读统计及交接文件。
 python3 -m unittest discover -s tests -v
 ```
 
+- **v0.7.0** 引入 AGY 五小时非缓存 token 门禁与 429 安全监控，对损坏日志头等不可用数据执行严格 fail-closed；统一极轻全程协调和权威规则，精简 Skill，以 `friction.md` 便利贴取代 `conflux evolve`，加入 80K `compact_suggested` 与入口 Python ≥3.10 自动选择。
 - **v0.1.0** 发布 Alpha，提供派单准入、五小时窗口和交接命令。
 - **v0.2.0** 加入默认 DSH 路由和按需自主推进技能。**v0.2.1** 收紧派单与自主推进规则，并加入五小时 AGY 协调会话 token 统计。
 - **v0.3.0** 精简共用协作规则，按动作加载验收与异常处理说明。**v0.3.1** 收紧执行边界与会话交接流程。**v0.3.2** 从用户视角重写 README，修复 Windows 和不同 Python 版本下的单测问题，精简升级技能入口以及审查和止损规则。
@@ -278,5 +283,3 @@ python3 -m unittest discover -s tests -v
 - **v0.6.1** 修复 Windows CI 的 UTF-8 文本读取问题，修复 Skill 指令漂移，并增强 AGY usage 诊断。
 
 项目采用 [MIT License](LICENSE)。
-
-适用上下文达到 80000 时返回 `compact_suggested: true`，低于阈值省略；该提示不产生 stderr 输出。
