@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from test_dispatch import fake_orca
+from test_env import isolated_env
 
 ROOT = Path(__file__).resolve().parents[1]
 NOW = "2026-01-01T12:00:00Z"
@@ -22,9 +23,7 @@ class WrapperTests(unittest.TestCase):
         self.ledger = home / ".local/state/conflux/ledger.jsonl"
         for path in (self.policy, self.ledger):
             path.parent.mkdir(parents=True)
-        self.env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
-        for name in ("CONFLUX_POLICY", "CONFLUX_LEDGER", "CONFLUX_AGY_BRAIN_DIR"):
-            self.env.pop(name, None)
+        self.env = isolated_env(home)
 
         if os.name == "nt":
             self.entry = ROOT / "bin/conflux.cmd"
@@ -133,7 +132,9 @@ class WrapperTests(unittest.TestCase):
             self.env["CONFLUX_AGY_BRAIN_DIR"] = str(self.cwd / "missing")
             result = run("usage", "--now", NOW)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertNotIn("agy_coordinator", json.loads(result.stdout))
+            missing_result = json.loads(result.stdout)
+            self.assertEqual(missing_result["agy_coordinator"]["non_cache_tokens"], 0)
+            self.assertFalse(missing_result["agy_allowed_next"])
 
     def run_windows_wrapper(self, *args):
         return subprocess.run([sys.executable, str(ROOT / "conflux.py"), "--windows-wrapper", *args],
@@ -151,7 +152,7 @@ class WrapperTests(unittest.TestCase):
 
     def test_help_is_passed_through(self):
         expected = subprocess.run([sys.executable, str(ROOT / "conflux.py"), "--help"],
-                                  cwd=self.cwd, capture_output=True, text=True)
+                                  cwd=self.cwd, env=self.env, capture_output=True, text=True)
         result = self.run_cli("--help")
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (expected.returncode, expected.stdout, expected.stderr))

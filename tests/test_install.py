@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from test_env import isolated_env
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -20,7 +22,7 @@ class InstallTests(unittest.TestCase):
         shim = Path(self.temp.name) / "bin"
         shim.mkdir()
         (shim / "python3").symlink_to(sys.executable)
-        self.env = dict(os.environ, HOME=str(self.home),
+        self.env = dict(isolated_env(self.home),
                         PATH=f"{shim}{os.pathsep}{os.environ.get('PATH', '')}")
 
     def run_install(self, *args):

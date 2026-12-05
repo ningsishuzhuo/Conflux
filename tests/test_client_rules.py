@@ -37,28 +37,22 @@ class ClientRulesTests(unittest.TestCase):
         for marker in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
             self.assertNotIn(marker, hot)
 
-    def test_review_default_and_agy_gate_match(self):
-        readme = (ROOT / "README.md").read_text(encoding="utf-8").split("**v0.1.0**")[0]
-        review = (SKILLS / "autonomy/references/review-checklists.md").read_text(encoding="utf-8")
-        for source in (readme, review):
-            for marker in ("agy_allowed_next", "2 × AGY_calls < Codex_calls",
-                           "默认由 AGY 只读 worker", "回退独立新上下文 Codex",
-                           "串行审查时，在审查单内联同一快照的 DSH 实测证据"):
-                self.assertIn(marker, source)
-            self.assertNotIn("恢复优先派 AGY", source)
+    def test_authoritative_rules_and_references(self):
+        source = (SKILLS / "autonomy/references/authoritative-rules.md").read_text(encoding="utf-8")
+        for marker in ("--worktree current", "--worktree new-child", "≥2 个可写 worker", "未提交改动需隔离", "new-top-level", "--no-parent", "live worker", "agy_allowed_next: true", "agy_non_cache_tokens < codex_non_cache_tokens", "rate_limit_429 == 0", "Codex 为零", "独立新上下文 Codex", "--spec-file", "worker-stop", "APPROVE"):
+            self.assertIn(marker, source)
+        for path in (SKILLS / "autonomy/SKILL.md", SKILLS / "dispatch/SKILL.md", SKILLS / "dispatch/references/release-handoff.md", ROOT / "README.md", ROOT / "docs/design.md", ROOT / "docs/cli-contract.md"):
+            self.assertIn("authoritative-rules.md", path.read_text(encoding="utf-8"), str(path))
 
-    def test_worktree_policy_is_consistent(self):
-        for path in (SKILLS / "autonomy/SKILL.md", SKILLS / "dispatch/SKILL.md",
-                     SKILLS / "dispatch/references/release-handoff.md", ROOT / "README.md",
-                     ROOT / "docs/design.md", ROOT / "docs/cli-contract.md"):
-            source = path.read_text(encoding="utf-8")
-            for marker in ("--worktree current", "--worktree new-child", "≥2 个可写 worker",
-                           "未提交改动需隔离", "new-top-level", "除非用户显式要求"):
-                self.assertIn(marker, source, str(path))
-        handoff = (SKILLS / "dispatch/references/release-handoff.md").read_text(encoding="utf-8")
-        self.assertIn("orca agent launch --agent codex --worktree active --focus", handoff)
+    def test_dispatch_and_scope_rules(self):
         dispatch = (SKILLS / "dispatch/SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("orca terminal create --worktree path:<dir>", dispatch)
+        for marker in ("--outcome succeeded", "--outcome failed", "[partial|permission|env|test_fail]", "1 个闭环子目标", "dispatch:<id>", "resumable", "conflux wait", "ledger.jsonl", "friction.md"):
+            self.assertIn(marker, dispatch)
+        edge = (SKILLS / "autonomy/references/edge-cases.md").read_text(encoding="utf-8")
+        for marker in ("Review Scope Freeze", "禁止单方面扩项", "pending_frictions", "./install.sh --check"):
+            self.assertIn(marker, edge)
+        self.assertLessEqual(len(dispatch.splitlines()), 35)
+        self.assertLessEqual(len((SKILLS / "autonomy/SKILL.md").read_text().splitlines()), 60)
 
     def test_coordinator_limits_appear_at_both_entry_points(self):
         for path in (ROOT / "AGENTS.md", SKILLS / "autonomy/SKILL.md"):
@@ -81,10 +75,7 @@ class ClientRulesTests(unittest.TestCase):
     def test_read_only_review_and_approval_artifact(self):
         for file in ("review-checklists.md", "edge-cases.md"):
             source = (SKILLS / "autonomy/references" / file).read_text(encoding="utf-8")
-            for marker in ("/tmp", "--spec-file", "DSH", "read_file", "--reason",
-                           "orchestration approve", "New messages", "lost", "worker_done",
-                           "inbox", "worker-stop", "APPROVE"):
-                self.assertIn(marker, source, file)
+            self.assertIn("authoritative-rules.md", source)
 
     def test_native_anchor_cleanup_keeps_dispatch_order(self):
         source = (SKILLS / "dispatch/references/release-handoff.md").read_text(encoding="utf-8")

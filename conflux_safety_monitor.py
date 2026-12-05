@@ -3,7 +3,7 @@ from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 
 
-def agy_safety_monitor(log_dirs, now, prune_old):
+def agy_safety_monitor(log_dirs, now, prune_old, warn=True, strict=False):
     result = dict.fromkeys(("sir_flash_lite_calls", "stage3_calls",
                             "stage3_trajectory_chars", "rate_limit_429"), 0)
     start = now - timedelta(hours=5)
@@ -22,19 +22,32 @@ def agy_safety_monitor(log_dirs, now, prune_old):
                 continue
             year, file_month = int(name[1]), int(name[2])
             pending = defaultdict(deque)
+            in_window = False
             with source:
                 for line in source:
                     match = prefix.match(line)
                     if not match:
+                        if re.match(r"^[IWEF](?:\d{4}(?:\s|$)|[^\s:]{4}\s+\S+\s+\d+\s+\S+)", line):
+                            if strict:
+                                raise ValueError("invalid AGY log timestamp")
+                            in_window = True
+                        result["rate_limit_429"] += in_window and bool(re.search(r"\b(?:HTTP 429|RESOURCE_EXHAUSTED)\b", line, re.IGNORECASE))
                         continue
                     month, day, clock, thread, message = match.groups()
                     line_year = year + (1 if file_month == 12 and month == "01" else -1 if file_month == 1 and month == "12" else 0)
                     try:
                         stamp = datetime.strptime(f"{line_year:04d}{month}{day} {clock}", "%Y%m%d %H:%M:%S.%f").astimezone(timezone.utc)
                     except ValueError:
+                        if strict:
+                            raise ValueError("invalid AGY log timestamp")
+                        in_window = True  # Unknown timestamp: conservatively include continuations.
+                        result["rate_limit_429"] += bool(re.search(r"\b(?:HTTP 429|RESOURCE_EXHAUSTED)\b", message, re.IGNORECASE))
                         continue
-                    if not start < stamp <= now:
+                    in_window = start < stamp <= now
+                    if not in_window:
                         continue
+                    if re.search(r"\b(?:HTTP 429|RESOURCE_EXHAUSTED)\b", message, re.IGNORECASE):
+                        result["rate_limit_429"] += 1
                     found = event.search(message)
                     if not found:
                         continue
@@ -49,16 +62,14 @@ def agy_safety_monitor(log_dirs, now, prune_old):
                         else:
                             result["stage3_calls"] += 1
                             result["stage3_trajectory_chars"] += pending[key].popleft() if pending[key] else 0
-                    if re.search(r"\b(?:HTTP 429|RESOURCE_EXHAUSTED)\b", detail, re.IGNORECASE):
-                        result["rate_limit_429"] += 1
     if result["rate_limit_429"] or result["stage3_calls"] >= 5:
         result["safety_monitor_warning"] = True
-        print("warning: AGY safety monitor rate limit or repeated Stage 3 calls", file=sys.stderr)
+        if warn: print("warning: AGY safety monitor rate limit or repeated Stage 3 calls", file=sys.stderr)
     return result
 
 
 
-def agy_coordinator(brain_dirs, now, prune_old):
+def agy_coordinator(brain_dirs, now, prune_old, strict=False):
     start = now - timedelta(hours=5)
     fields = ("input_tokens", "cache_read_tokens", "output_tokens")
     result = dict.fromkeys(("sessions", "turns", *fields, "total_tokens",
@@ -79,13 +90,21 @@ def agy_coordinator(brain_dirs, now, prune_old):
             for line in source:
                 try:
                     row = json.loads(line)
-                    if row.get("type") != "PLANNER_RESPONSE" or not isinstance(row.get("created_at"), str):
+                    if strict and not isinstance(row.get("type"), str):
+                        raise ValueError("invalid AGY event type")
+                    if row.get("type") != "PLANNER_RESPONSE":
                         continue
+                    if not isinstance(row.get("created_at"), str):
+                        raise ValueError("invalid AGY timestamp")
                     stamp = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
                     stamp = stamp.replace(tzinfo=stamp.tzinfo or timezone.utc).astimezone(timezone.utc)
                 except (ValueError, AttributeError, OverflowError):
+                    if strict:
+                        raise ValueError("invalid AGY transcript")
                     continue
                 if start < stamp <= now:
+                    if strict and any(type(row.get(field)) is not int or row[field] < 0 for field in ("input_tokens", "output_tokens")):
+                        raise ValueError("invalid AGY token count")
                     tokens = [value if type(value) is int and value >= 0 else 0 for value in map(row.get, fields)]
                     turns.append((stamp, *tokens[:2], row.get("model")))
                     for field, value in zip(fields, tokens):

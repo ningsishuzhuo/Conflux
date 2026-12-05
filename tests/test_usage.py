@@ -12,6 +12,7 @@ from unittest.mock import patch
 from datetime import datetime, timedelta
 
 from test_dispatch import fake_orca
+from test_env import isolated_env
 
 
 CLI = Path(__file__).resolve().parents[1] / "conflux.py"
@@ -24,6 +25,7 @@ class UsageTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        self.env = isolated_env(self.root)
         self.ledger = self.root / "ledger"
         self.policy = self.root / "policy"
         self.policy.write_text(json.dumps({"routes": [
@@ -51,7 +53,7 @@ sys.exit(int(sys.argv[8]))
     def run_cli(self, command, *args):
         return subprocess.run(
             [sys.executable, str(CLI), command, "--ledger", str(self.ledger),
-             "--now", NOW, *args], capture_output=True, text=True
+             "--now", NOW, *args], capture_output=True, text=True, env=self.env
         )
 
     def dispatch(self, agent, dispatch_id="", status=0, *, nested=False):
@@ -72,13 +74,53 @@ sys.exit(int(sys.argv[8]))
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_pending_frictions_counts_content(self):
+        path = self.root / "friction.md"
+        path.write_text("# Heading\n\n- first\n  second  \n # Other\n", encoding="utf-8")
+        self.env["CONFLUX_FRICTION_FILE"] = str(path)
+        self.assertEqual(self.usage()["pending_frictions"], 2)
+
+    def test_pending_frictions_omitted_when_empty_or_missing(self):
+        path = self.root / "friction.md"
+        self.env["CONFLUX_FRICTION_FILE"] = str(path)
+        self.assertNotIn("pending_frictions", self.usage())
+        path.write_text("# Heading\n  \n", encoding="utf-8")
+        self.assertNotIn("pending_frictions", self.usage())
+
+    def test_safety_monitor_continuation_window(self):
+        logs = self.root / "logs"
+        logs.mkdir()
+        path = logs / "acp-server-20261126_040000-1.log"
+        for clock, expected in (("04:00:00", 0), ("09:00:00", 2), ("99:00:00", 2)):
+            with self.subTest(clock=clock):
+                path.write_text(f"I1126 {clock}.000000 42 test.go:1] event\nHTTP 429\nRESOURCE_EXHAUSTED\n", encoding="utf-8")
+                result = self.usage("--agy-log-dir", str(logs))
+                self.assertEqual(result["agy_safety_monitor"]["rate_limit_429"], expected)
+
+    def test_log_header_and_continuation_truth_table(self):
+        logs = self.root / "logs"
+        logs.mkdir()
+        path = logs / "acp-server-20261126_040000-1.log"
+        cases = [
+            ("04:00:00", "I1126 xx:00:00.000000 1 file.go:1] damaged\nHTTP 429", 1),
+            ("04:00:00", "I1126 xx:00:00.000000 1 file.go:1 damaged\nHTTP 429", 1),
+            ("04:00:00", "Ixxxx 16:00:00.000000 1 file.go:1 damaged\nHTTP 429", 1),
+            ("04:00:00", "HTTP 429", 0),
+            ("04:00:00", "Error: [HTTP 429]", 0),
+            ("09:00:00", "HTTP 429", 1),
+        ]
+        for clock, lines, expected in cases:
+            with self.subTest(clock=clock, lines=lines):
+                path.write_text(f"I1126 {clock}.000000 1 file.go:1] event\n{lines}\n", encoding="utf-8")
+                self.assertEqual(self.usage("--agy-log-dir", str(logs))["agy_safety_monitor"]["rate_limit_429"], expected)
+
     def test_antigravity_requires_ledger_before_calling_orca(self):
         result = subprocess.run(
             [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
              "--agent", "antigravity", "--profile", "p", "--model", "m",
              "--cwd", str(self.root), "--orca-bin", str(self.orca),
              "--", '{"dispatchId": "a1"}', "0"],
-            capture_output=True, text=True,
+            capture_output=True, text=True, env=self.env,
         )
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("antigravity requires --ledger", result.stderr)
@@ -130,7 +172,9 @@ print(json.dumps({"dispatchId": "c4"}))
         before = self.ledger.read_bytes()
         self.assertEqual(self.usage(), dict(window_hours=5, codex_calls=2,
                          agy_calls=0, other_calls=0, agy_allowed_next=False,
-                         metric_kind="conflux_dispatch_proxy", paid_calls=0, total_dispatches=2))
+                         metric_kind="conflux_dispatch_proxy", paid_calls=0, total_dispatches=2,
+                         agy_non_cache_tokens=None, codex_non_cache_tokens=None, rate_limit_429=None,
+                         token_gate_status="unavailable"))
         self.assertEqual(self.ledger.read_bytes(), before)
         self.assertFalse((self.root / "ledger.lock").exists())
 
@@ -179,6 +223,7 @@ print(json.dumps({"dispatchId": "c4"}))
                 self.assertEqual(agy["non_cache_tokens"], 210006)
                 self.assertEqual(agy["max_turn_context_tokens"], 120000)
                 self.assertEqual(agy.get("handoff_recommended"), True if warns else None)
+                self.assertEqual(agy.get("compact_suggested"), True if session in (None, "long") else None)
                 self.assertEqual(len(response.stderr.splitlines()), int(warns))
                 if warns:
                     self.assertIn("handoff", response.stderr)
@@ -218,7 +263,7 @@ print(json.dumps({"dispatchId": "c4"}))
             path.parent.mkdir(parents=True)
         options = tuple(arg for brain in (first, second, first / ".." / "cli")
                         for arg in ("--agy-brain-dir", str(brain)))
-        for context in (119999, 120000):
+        for context in (79999, 80000, 119999, 120000):
             with self.subTest(context=context):
                 for path, tokens in zip(paths, (5, context - 2)):
                     row = dict(type="PLANNER_RESPONSE", created_at=NOW, input_tokens=tokens,
@@ -230,6 +275,8 @@ print(json.dumps({"dispatchId": "c4"}))
                                 cache_read_tokens=4, output_tokens=6,
                                 cache_drops=0, same_model_cache_drops=0, model_switch_drops=0, total_tokens=context + 13, max_turn_context_tokens=context,
                                 cache_hit_ratio=round(4 / (context + 7), 4), non_cache_tokens=context + 9, session_contexts={"session": context})
+                if context >= 80000:
+                    expected["compact_suggested"] = True
                 if context == 120000:
                     expected["handoff_recommended"] = True
                     self.assertEqual(len(result.stderr.splitlines()), 1)
@@ -237,6 +284,9 @@ print(json.dumps({"dispatchId": "c4"}))
                 else:
                     self.assertEqual(result.stderr, "")
                 self.assertEqual(json.loads(result.stdout)["agy_coordinator"], expected)
+                selected = self.run_cli("usage", *options, "--session", "session")
+                self.assertEqual(json.loads(selected.stdout)["agy_coordinator"].get("compact_suggested"), True if context >= 80000 else None)
+                self.assertEqual(bool(selected.stderr), context >= 120000)
 
     def test_agy_coordinator_missing_directory_reports_zeros(self):
         self.assertNotIn("agy_coordinator", self.usage())
@@ -291,14 +341,14 @@ print(json.dumps({"dispatchId": "c4"}))
             "I0101 00:10:00.000001 44 errorreport.go:282] HTTP 429 RESOURCE_EXHAUSTED",
             "malformed",
         ]), encoding="utf-8")
-        env = dict(os.environ, TZ="UTC")
+        env = dict(self.env)
         result = subprocess.run([sys.executable, str(CLI), "usage", "--ledger", str(self.ledger),
             "--now", "2027-01-01T00:10:10Z", "--agy-log-dir", str(logs),
             "--agy-log-dir", str(logs / ".." / "logs")], capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["agy_safety_monitor"], dict(
             sir_flash_lite_calls=1, stage3_calls=1, stage3_trajectory_chars=123,
-            rate_limit_429=1, safety_monitor_warning=True))
+            rate_limit_429=2, safety_monitor_warning=True))
         self.assertEqual(len(result.stderr.splitlines()), 1)
 
     def test_safety_monitor_warning_threshold_and_empty_directory(self):
@@ -308,7 +358,7 @@ print(json.dumps({"dispatchId": "c4"}))
         for count in (0, 4, 5):
             line = "I1126 10:00:00.000000 42 llm_monitor.go:861] LLM Monitor sonar: Calling LLM (model: sonar)\n"
             path.write_text(line * count, encoding="utf-8")
-            env = dict(os.environ, TZ="UTC")
+            env = dict(self.env)
             result = subprocess.run([sys.executable, str(CLI), "usage", "--ledger", str(self.ledger),
                 "--now", NOW, "--agy-log-dir", str(logs)], capture_output=True, text=True, env=env)
             monitor = json.loads(result.stdout)["agy_safety_monitor"]
@@ -325,7 +375,7 @@ print(json.dumps({"dispatchId": "c4"}))
             "I1126 09:59:00.000003 42 llm_monitor.go:861] LLM Monitor sonar: Calling LLM (model: sonar)",
             "I1126 09:59:00.000004 42 llm_monitor.go:861] LLM Monitor sonar: Calling LLM (model: sonar)",
         ]))
-        env = dict(os.environ, TZ="UTC")
+        env = dict(self.env)
         result = subprocess.run([sys.executable, str(CLI), "usage", "--ledger", str(self.ledger),
             "--now", NOW, "--agy-log-dir", str(logs)], capture_output=True, text=True, env=env)
         monitor = json.loads(result.stdout)["agy_safety_monitor"]
@@ -338,13 +388,13 @@ print(json.dumps({"dispatchId": "c4"}))
         override = self.root / "override"
         override.mkdir()
         missing = self.root / "missing"
-        local = (datetime.fromisoformat(NOW.replace("Z", "+00:00")) - timedelta(minutes=1)).astimezone()
+        local = (datetime.fromisoformat(NOW.replace("Z", "+00:00")) - timedelta(minutes=1))
         for directory, count in ((default, 1), (override, 2)):
             (directory / f"acp-server-{local:%Y%m%d}_090000-1.log").write_text(
                 f"I{local:%m%d %H:%M:%S}.000000 42 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: lite)\n" * count)
         for env_override, explicit, expected in ((None, None, 1), (str(override), None, 2),
                                                    (str(override), str(missing), 0)):
-            env = dict(os.environ, USERPROFILE=str(self.root))
+            env = dict(self.env)
             env.pop("CONFLUX_AGY_BRAIN_DIR", None)
             if env_override is None:
                 env.pop("CONFLUX_AGY_LOG_DIR", None)
@@ -380,29 +430,48 @@ print(json.dumps({"dispatchId": "c4"}))
         (auto / "acp-server-20261126_090000-1.log").write_text(
             "I1126 10:00:00.000000 42 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: lite)\n")
         wrapper = CLI.parent / "bin/conflux"
-        env = dict(os.environ, HOME=str(self.root), TZ="UTC", CONFLUX_AGY_LOG_DIR=str(auto))
+        env = dict(self.env, CONFLUX_AGY_LOG_DIR=str(auto))
         for extra, expected in (([], 1), (["--agy-log-dir", str(explicit)], 0)):
             result = subprocess.run([str(wrapper), "usage", "--ledger", str(self.ledger),
                 "--now", NOW, *extra], capture_output=True, text=True, env=env)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["agy_safety_monitor"]["sir_flash_lite_calls"], expected)
 
-    def test_strict_ratio_and_other_agents(self):
-        self.assertEqual(self.dispatch("antigravity", "a").returncode, 2)
-        self.assertFalse(self.ledger.exists())
-        for agent, key in [("codex", "c1"), ("codex", "c2"), ("dsh", "d"),
-                           ("claude", "cl")]:
+    def test_call_counts_do_not_authorize_missing_token_sources(self):
+        for agent, key in [("codex", "c1"), ("codex", "c2"), ("codex", "c3"),
+                           ("dsh", "d"), ("claude", "cl")]:
             self.assertEqual(self.dispatch(agent, key).returncode, 0)
-        denied = self.dispatch("antigravity", "a")
-        self.assertEqual(denied.returncode, 2)
-        self.assertNotIn("orca stderr", denied.stderr)
-        self.assertEqual(self.dispatch("codex", "c3").returncode, 0)
-        self.assertTrue(self.usage()["agy_allowed_next"])
-        self.assertEqual(self.dispatch("antigravity", "a").returncode, 0)
-        self.assertEqual(self.dispatch("antigravity", "a2").returncode, 2)
-        result = self.usage()
-        self.assertEqual((result["agy_calls"], result["codex_calls"],
-                          result["other_calls"]), (1, 3, 2))
+        result = self.dispatch("antigravity", "a")
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn("orca stderr", result.stderr)
+        usage = self.usage()
+        self.assertFalse(usage["agy_allowed_next"])
+        self.assertEqual((usage["agy_calls"], usage["codex_calls"], usage["other_calls"]), (0, 3, 2))
+
+    def test_token_gate_boundaries_apply_to_usage_and_dispatch(self):
+        brain, logs, sessions = (self.root / name for name in ("brain", "logs", "sessions"))
+        for path in (brain, logs, sessions):
+            path.mkdir()
+        transcript = brain / "a/.system_generated/logs/transcript.jsonl"
+        transcript.parent.mkdir(parents=True)
+        counter = sessions / "one.jsonl"
+        log = logs / "acp-server-20261126_090000-1.log"
+        opts = ("--agy-brain-dir", str(brain), "--agy-log-dir", str(logs),
+                "--codex-sessions-dir", str(sessions))
+        for agy, codex, limited, allowed in ((50, 50, False, False), (49, 50, False, True),
+                                               (0, 0, False, False), (49, 50, True, False)):
+            with self.subTest(agy=agy, codex=codex, limited=limited):
+                transcript.write_text(json.dumps(dict(type="PLANNER_RESPONSE", created_at=NOW,
+                                                       input_tokens=agy, output_tokens=0)))
+                counter.write_text(json.dumps(dict(timestamp=NOW, payload=dict(type="token_count",
+                    info=dict(total_token_usage=dict(input_tokens=codex, output_tokens=0))))))
+                log.write_text("I1126 09:59:00.000000 42 monitor.go:1] LLM Monitor sonar: HTTP 429\n" if limited else "")
+                self.assertEqual(self.usage(*opts)["agy_allowed_next"], allowed)
+                receipt = json.dumps({"dispatchId": "gate"}).encode().hex()
+                result = self.run_cli("dispatch", "--policy", str(self.policy), "--agent", "antigravity",
+                    "--profile", "p", "--model", "m", "--cwd", str(self.root),
+                    "--orca-bin", str(self.orca), *opts, "--", receipt, "0")
+                self.assertEqual(result.returncode, 0 if allowed else 2, result.stderr)
 
     def test_receipts_and_passthrough(self):
         failed = self.dispatch("codex", "failed", 7)
@@ -503,3 +572,41 @@ print(json.dumps({"dispatchId": "c4"}))
                 result = self.run_cli("usage", "--codex-jsonl", str(log))
                 self.assertEqual(result.returncode, 2)
                 self.assertNotIn("Traceback", result.stderr)
+
+    def test_unavailable_observations_keep_usage_json_fail_closed(self):
+        from conflux_usage import usage
+        brain, logs, sessions = (self.root / name for name in ('brain', 'logs', 'sessions'))
+        for path in (brain, logs, sessions): path.mkdir()
+        args = ['--ledger', str(self.ledger), '--now', NOW, '--agy-brain-dir', str(brain),
+                '--agy-log-dir', str(logs), '--codex-sessions-dir', str(sessions)]
+        for target, field in (('agy_coordinator', 'agy_coordinator'),
+                              ('agy_safety_monitor', 'agy_safety_monitor')):
+            with self.subTest(target=target), patch('conflux_usage.' + target, side_effect=PermissionError('denied')):
+                out = StringIO()
+                with redirect_stdout(out), redirect_stderr(StringIO()):
+                    self.assertEqual(usage(args), 0)
+                result = json.loads(out.getvalue())
+                self.assertIsNone(result[field])
+                other = 'agy_safety_monitor' if field == 'agy_coordinator' else 'agy_coordinator'
+                self.assertIsInstance(result[other], dict)
+                self.assertFalse(result['agy_allowed_next'])
+                self.assertEqual(result['token_gate_status'], 'unavailable')
+                for key in ('agy_non_cache_tokens', 'codex_non_cache_tokens', 'rate_limit_429'):
+                    self.assertIsNone(result[key])
+
+    def test_unreadable_codex_jsonl_is_marked_unavailable(self):
+        result = self.usage('--codex-jsonl', str(self.root / 'missing.jsonl'))
+        self.assertEqual(result['codex_tokens'][0]['status'], 'unavailable')
+        self.assertFalse(result['agy_allowed_next'])
+
+    def test_missing_codex_sessions_preserves_agy_observations(self):
+        brain, logs = self.root / 'brain', self.root / 'logs'
+        brain.mkdir()
+        logs.mkdir()
+        result = self.usage('--agy-brain-dir', str(brain), '--agy-log-dir', str(logs),
+                            '--codex-sessions-dir', str(self.root / 'missing'))
+        self.assertEqual(result['token_gate_status'], 'unavailable')
+        self.assertFalse(result['agy_allowed_next'])
+        self.assertIsNone(result['codex_non_cache_tokens'])
+        self.assertIsInstance(result['agy_coordinator'], dict)
+        self.assertIsInstance(result['agy_safety_monitor'], dict)

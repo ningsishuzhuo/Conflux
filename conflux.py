@@ -9,10 +9,10 @@ import sys
 from threading import Thread
 
 
-from conflux_evolve import evolve
 from conflux_handoff import exclusive_lock, handoff
-from conflux_usage import DATA_ERRORS, ledger_rows, usage, utc, window
+from conflux_usage import DATA_ERRORS, ledger_rows, usage, utc
 from conflux_wait import wait
+from conflux_token_gate import token_gate, windows_sources, add_source_arguments
 
 
 ROUTE_KEY = ("agent", "profile", "model")
@@ -155,12 +155,8 @@ def main(argv):
     ledger = user_path("CONFLUX_LEDGER", ".local/state/conflux/ledger.jsonl") if windows_wrapper and argv[:1] in (["usage"], ["dispatch"]) else None
     if argv[:1] == ["usage"]:
         return usage(argv[1:], ledger, windows_wrapper)
-    if argv[:1] == ["handoff"]:
-        return handoff(argv[1:])
-    if argv[:1] == ["evolve"]:
-        return evolve(argv[1:])
-    if argv[:1] == ["wait"]:
-        return wait(argv[1:])
+    if argv[:1] == ["handoff"]: return handoff(argv[1:])
+    if argv[:1] == ["wait"]: return wait(argv[1:])
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("command", choices=("dispatch",))
     parser.add_argument("--policy", required=not (windows_wrapper and argv[:1] == ["dispatch"]), type=Path)
@@ -171,9 +167,11 @@ def main(argv):
     parser.add_argument("--orca-bin", default="orca")
     parser.add_argument("--ledger", type=Path, default=ledger)
     parser.add_argument("--now")
+    add_source_arguments(parser)
 
     separator = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:separator])
+    if windows_wrapper: windows_sources(args, strict=True)
     if args.agent == "antigravity" and args.ledger is None:
         parser.error("antigravity requires --ledger")
     try:
@@ -194,10 +192,10 @@ def main(argv):
     ledger = args.ledger.resolve() if args.ledger is not None else None
     if args.agent == "antigravity":
         try:
-            if not window(ledger, utc(args.now))["agy_allowed_next"]:
-                parser.error("antigravity exceeds the 5-hour dispatch ratio")
+            if not token_gate(args.agy_brain_dir, args.agy_log_dir, args.codex_sessions_dir, utc(args.now), utc, args.now is None)["agy_allowed_next"]:
+                parser.error("antigravity exceeds the 5-hour token gate")
         except DATA_ERRORS as error:
-            parser.error(f"cannot read ledger: {error}")
+            parser.error(f"cannot read token gate: {error}")
     if ledger is not None:
         try:
             ledger.parent.mkdir(parents=True, exist_ok=True)
