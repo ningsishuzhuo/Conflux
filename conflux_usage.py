@@ -3,6 +3,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from conflux_policy import preflight; from conflux_catalog import preflight_info
 from conflux_safety_monitor import agy_coordinator, agy_safety_monitor
 from conflux_token_gate import token_gate, windows_sources
 
@@ -16,35 +17,41 @@ def utc(value=None):
     return stamp.replace(tzinfo=stamp.tzinfo or timezone.utc).astimezone(timezone.utc)
 
 
-def ledger_rows(path):
+def ledger_rows(path, strict=False):
+    valid = damaged = False
     try:
         with path.open("rb") as source:
             for number, line in enumerate(source, 1):
                 try:
                     if line.strip():
-                        yield json.loads(line)
-                except ValueError:
-                    print(f"warning: skipping damaged ledger line {number}: {path}", file=sys.stderr)
-    except FileNotFoundError:
-        return
+                        row = json.loads(line)
+                        if not all(isinstance(row[k], str) and row[k].strip() for k in ("ts", "dispatch_id", "agent")):
+                            raise ValueError("invalid ledger fields")
+                        utc(row["ts"])
+                        valid = True
+                        yield row
+                except (ValueError, KeyError, TypeError, OverflowError):
+                    damaged = True
+                    print(f"warning: skipping damaged ledger line {number}: {path.name}", file=sys.stderr)
+        if strict and damaged and not valid: raise ValueError("no usable ledger rows")
+    except FileNotFoundError: return
+
+
+def load_ledger_rows(path):
+    try: return list(ledger_rows(Path(path))) if path else []
+    except DATA_ERRORS: return []
 
 
 def window(path, now):
-    start = now - timedelta(hours=5)
-    dispatches = {row["dispatch_id"]: row for row in ledger_rows(path)
-                  if start < utc(row["ts"]) <= now}
+    dispatches = {row["dispatch_id"]: row for row in ledger_rows(path, strict=True)
+                  if now - timedelta(hours=5) < utc(row["ts"]) <= now}
     counts = Counter(row["agent"] for row in dispatches.values())
     agy, codex = counts["antigravity"], counts["codex"]
-    return dict(window_hours=5, agy_calls=agy, codex_calls=codex,
-                other_calls=len(dispatches) - agy - codex,
-                paid_calls=sum(row.get("billing") == "paid" for row in dispatches.values()),
-                total_dispatches=len(dispatches),
-                metric_kind="conflux_dispatch_proxy")
+    return dict(window_hours=5, agy_calls=agy, codex_calls=codex, other_calls=len(dispatches) - agy - codex, paid_calls=sum(row.get("billing") == "paid" for row in dispatches.values()), total_dispatches=len(dispatches), metric_kind="conflux_dispatch_proxy")
 
 
 def codex_tokens(path, now):
-    start = now - timedelta(hours=5)
-    tokens, seen = 0, set()
+    start, tokens, seen = now - timedelta(hours=5), 0, set()
     evidence = dict(path=str(path))
     with path.open(encoding="utf-8") as source:
         rows = (json.loads(line) for line in source if line.strip())
@@ -60,21 +67,18 @@ def codex_tokens(path, now):
                          for usage in map(info.get, ("total_token_usage", "last_token_usage")))
         if stamp <= start:
             has_baseline = True
-            if total is not None:
-                previous = total
+            if total is not None: previous = total
             continue
         if not has_baseline or (total is not None and previous is None):
             return dict(evidence, status="missing_baseline")
         if total is not None:
-            if total < previous:
-                return dict(evidence, status="counter_reset")
+            if total < previous: return dict(evidence, status="counter_reset")
             tokens += total - previous
             previous = total
         elif delta is not None and (stamp, delta) not in seen:
             tokens += delta
             seen.add((stamp, delta))
-            if previous is not None:
-                previous += delta
+            if previous is not None: previous += delta
     return dict(evidence, status="ok", total_tokens=tokens)
 
 
@@ -82,8 +86,7 @@ def observation(result, key, function, *args):
     try:
         value = function(*args)
     except OSError:
-        result.update(agy_non_cache_tokens=None, codex_non_cache_tokens=None,
-                      rate_limit_429=None, agy_allowed_next=False, token_gate_status="unavailable")
+        result.update(agy_non_cache_tokens=None, codex_non_cache_tokens=None, rate_limit_429=None, agy_allowed_next=False, token_gate_status="unavailable")
         value = None
     result[key] = value
     return value
@@ -92,33 +95,35 @@ def observation(result, key, function, *args):
 def codex_evidence(path, now):
     try:
         return codex_tokens(path, now)
-    except OSError:
-        return dict(path=str(path), status="unavailable")
+    except OSError: return dict(path=str(path), status="unavailable")
 
 
-def usage(argv, ledger=None, windows_wrapper=False):
+def usage(argv, ledger=None, windows_wrapper=False, policy_loader=None):
     parser = argparse.ArgumentParser(prog="conflux.py usage", allow_abbrev=False)
     parser.add_argument("--ledger", required=ledger is None, default=ledger, type=Path)
     parser.add_argument("--codex-sessions-dir", type=Path)
     parser.add_argument("--codex-jsonl", action="append", type=Path, default=[])
     parser.add_argument("--agy-brain-dir", action="append", type=Path, default=[])
     parser.add_argument("--agy-log-dir", action="append", type=Path, default=[])
+    parser.add_argument("--preflight", action="store_true"); parser.add_argument("--policy", type=Path)
     parser.add_argument("--now")
     parser.add_argument("--session")
     args = parser.parse_args(argv)
-    if windows_wrapper:
-        windows_sources(args, strict=True)
+    if args.preflight: routes = preflight(parser, args, policy_loader)
+    if windows_wrapper: windows_sources(args, strict=True)
     if args.session is not None and not args.session.strip():
         parser.error("--session must not be blank")
     try:
         now = utc(args.now)
         result = window(args.ledger, now)
+        if args.preflight:
+            from conflux_state import host_diagnostics
+            result.update(preflight_info(routes), **host_diagnostics(args.ledger))
         try:
             friction_file = Path(os.environ.get("CONFLUX_FRICTION_FILE", str(Path.home() / ".local/state/conflux/friction.md")))
             with friction_file.open(encoding="utf-8") as source:
                 pending = sum(bool(line.strip()) and not line.strip().startswith("#") for line in source)
-            if pending:
-                result["pending_frictions"] = pending
+            if pending: result["pending_frictions"] = pending
         except OSError:
             pass
         result.update(agy_non_cache_tokens=None, codex_non_cache_tokens=None, rate_limit_429=None, agy_allowed_next=False)
@@ -133,8 +138,7 @@ def usage(argv, ledger=None, windows_wrapper=False):
                           (Path(os.environ["USERPROFILE"]) / ".gemini" / name / "log"
                            for name in ("antigravity-cli", "antigravity")))
             log_dirs = [path for path in candidates if path.is_dir()]
-        if log_dirs:
-            observation(result, "agy_safety_monitor", agy_safety_monitor, log_dirs, now, args.now is None)
+        if log_dirs: observation(result, "agy_safety_monitor", agy_safety_monitor, log_dirs, now, args.now is None)
         brain_dirs = args.agy_brain_dir
         if windows_wrapper and not brain_dirs:
             override = os.environ.get("CONFLUX_AGY_BRAIN_DIR")

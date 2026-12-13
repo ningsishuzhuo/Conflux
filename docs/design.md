@@ -2,16 +2,18 @@
 
 ## 定位
 
-Conflux 是 MIT 许可的开源项目，由 Orca 原生执行底座、Python 标准库薄策略 CLI、跨仓自包含的按需技能（热层 ≤120 行，冷层 ≤150 行）及薄入口组成。面向单人维护，生产代码以非空非注释行计数，由单测校验 `conflux.py` ≤ 200 行、`conflux_handoff.py` ≤ 90 行、`conflux_usage.py` ≤ 150 行、`conflux_safety_monitor.py` ≤ 150 行。路径由调用方传入或从运行环境解析，禁止硬编码个人路径或密钥。
+Conflux 是 MIT 许可的开源项目，由 Orca 原生执行底座、Python 标准库薄策略 CLI、跨仓自包含的按需技能（热层 ≤120 行，冷层 ≤150 行）及薄入口组成。面向单人维护，生产代码以非空非注释行计数，由单测校验 `conflux_policy.py` ≤ 50 行、`conflux.py` ≤ 200 行、`conflux_handoff.py` ≤ 90 行、`conflux_usage.py` ≤ 150 行、`conflux_safety_monitor.py` ≤ 150 行。`conflux_usage.py`、`conflux_wait.py` 和 `conflux_handoff.py` 已近行数上限。路径由调用方传入或从运行环境解析，禁止硬编码个人路径或密钥。
 
-## 分工与额度
+## 七岗位解耦与渠道适配
 
-| 角色 | 派单规则 |
+核心七岗位（`coordinate`、`research`、`design`、`make`、`verify`、`review`、`operate`）与具体模型/客户端解耦：
+
+| 岗位/层级 | 职责与约束 |
 | --- | --- |
-| Antigravity（Google AI Pro，5 小时滚动限额） | 极轻全程协调者，负责需求打磨、定契约、重大决策、派单调度与最终验收结案；独立审查由新上下文 worker 承担。 |
-| Codex（ChatGPT Plus，无 5 小时硬限） | 主力执行者，负责细节规划、实现、测试、调试、文档起草及回退独立审查。 |
-| DSH（低成本） | 纯只读调研、确定性验收跑腿和小范围机械改动直接路由，无需事前核算净收益。仅一次机会，含糊或失败转 Codex；机械改动须附 `git status`，工作区脏时转 Codex。叶节点禁止再派生。默认不保留终端，按需显式透传 Orca 原生 `--keep-open`，无需专用适配器。 |
-| Claude Code（额外按需付费） | 默认拒绝。本轮明确点名且意图清晰即授权本次付费派单，仍须记账。协调者主动提议或表意模糊时经 gate 确认。 |
+| 唯一协调者（当前合格交互会话） | 以沟通决策为主，长上下文/独立批量工作主动委派；按双向增量成本（协调+执行）与时限比较工具直做、在途复用、委派与并行，不以减少派单为目标；独立审查须由新上下文 worker 承担。 |
+| 通用执行与审查岗位 | 调研、设计、制作、验证、独立审阅与外部操作均通过 `conflux v2 dispatch` 在 `policy.json` 精确交集内联合选择模型、effort、渠道与环境，无固定模型硬绑或平局偏袒。 |
+| 渠道适配器（`conflux_adapter.py`） | 隔离各渠道与默认池硬约束（允许新增已授权渠道并兼容混池，如 DSH 低风险与非独审/非操作约束、AGY 五小时非缓存 token 与 429 门禁、Claude/Opus 付费门禁、`default` 禁传 effort）。 |
+| 仓外个人偏好（`preferences.json`） | 可选配置优先、避让、仅 Chat 或受限须付费规则，仅在策略交集内收窄与排序，绝不写入公共算法，也不被本地实绩自动覆盖。 |
 
 UTC 滚动窗口为 `now − 5h < ts ≤ now`。账本中成功派单次数只作展示。AGY 门禁按非缓存 token 判断：AGY 输入加输出，Codex 输入减缓存输入加输出；须满足 `agy_non_cache_tokens < codex_non_cache_tokens` 且无 429。缺少或无法读取数据源、Codex 为零或统计失败均拒绝。AGY 缓存骤降和 300 万 token 另作软告警。
 
@@ -21,14 +23,15 @@ Unix 安装器管理九条软链，包括 Antigravity Desktop 的两条 `~/.gemi
 
 ## 派单与交接
 
-- `dispatch` 依次执行静态策略与前置检查、原样派发 Orca、成功回执记账。精确匹配 `(agent, profile, model)`，验证工作目录，付费路由须有本次显式授权，拒绝透传参数覆盖已校验的字段。启动映射和透传边界见 [CLI 契约](cli-contract.md)。授权理由与日志均禁止携带密钥。
-- 切片 2 用已落账记录检查窗口。Orca 调用在锁外执行，派单前短暂获取并释放锁，成功拿到 `dispatchId` 后再次加锁，按该 ID 去重并原子追加一行。并行准入可能看到同一账本快照，比例检查按各次准入可见的已完成记录执行。失败或未知原样返回 Orca 输出与退出码，由操作者通过 Orca 原生 `request-show` 与 `--retry-request` 恢复，Conflux 不预记、不冻结、不重放。
+- 冻结后唯一派单入口为 `v2 dispatch`。可选本地能力目录和精确策略分离，显式配置错误拒绝；缺省目录不存在时仅对低风险只读节点按实测池和策略生成保守候选。持 V2 状态锁完成双向增量成本与时限选路（协调/执行成本分列并报告可信度，无实测不虚构）、基于可信同单位趋势与剩余时间/工作及负载去重的动态沟通预留、实际共享池跨池软偏好（未知保守不锁死、明显优势可同池）、原子预留（受池余额、Run 预算与阶段预算约束）、Orca 启动及回执绑定，90 秒超时保留未知锁。增量验证、证据失效与 `handoff` 均按风险分层。进度仅输出精简纯文本对话 Markdown 表格。
+- 未冻结底层 `dispatch` 依次执行静态策略与前置检查、原样派发 Orca、成功回执记账。精确匹配 `(agent, profile, model)`，验证工作目录，付费路由须有本次显式授权，拒绝透传参数覆盖已校验的字段。启动映射和透传边界见 [CLI 契约](cli-contract.md)。授权理由与日志均禁止携带密钥。
+- 仅未冻结底层入口的切片 2 用已落账记录检查窗口。Orca 调用在锁外执行，派单前短暂获取并释放锁，成功拿到 `dispatchId` 后再次加锁，按该 ID 去重并原子追加一行。并行准入可能看到同一账本快照，比例检查按各次准入可见的已完成记录执行。失败或未知原样返回 Orca 输出与退出码，由操作者通过 Orca 原生 `request-show` 与 `--retry-request` 恢复，Conflux 不预记、不冻结、不重放。
 - Orca 独占 Run、Task、Worker、Dispatch 状态、终态、事件和资源回收。协调者以 `worker_done` 主动送达为准，从 Orca 核验终态。同一 runtime 的普通 Run 用 `run-use` 交权，原 owner 先停写，新 owner 回读 owner 和 generation。跨 runtime 固定原 owner，由接手方承接具体 Task。
 - `usage` 只读输出窗口计数和实际比例，并可从指定 Codex JSONL 读取 `token_count`。按会话累计值的变化去重取增量，保留窗前基线，基线缺失或计数回退时标记缺失。Antigravity 从五小时内有效轮次统计输入、缓存读取和输出，并报告缓存命中比例与 120K 上下文交接软提示。可重复传入 `--agy-log-dir`，wrapper 默认使用 `CONFLUX_AGY_LOG_DIR`（按系统路径分隔符分隔）或自动发现本机 AGY 日志目录；直接调用未传目录时省略 `agy_safety_monitor`。该字段统计五小时窗口内 `sir_flash_lite_calls`、`stage3_calls`、`stage3_trajectory_chars` 和日志中包含 HTTP 429 或 RESOURCE_EXHAUSTED 的行数 `rate_limit_429`；出现限流或 Stage 3 调用至少 5 次时设置 `safety_monitor_warning` 并向 stderr 输出软告警。`cache_drops` 保留总数，`same_model_cache_drops` 和 `model_switch_drops` 分别统计同模型或未知模型、跨模型的骤降。
 - `handoff publish|verify` 接收六行 Markdown，字段依次为标题、ID、Run、Task、Dispatch、Next。按 ID 生成最终文件，限制 ID 为安全文件名。在同目录创建独占临时文件，写入并 flush、fsync，再以 `os.link` 发布，清理临时文件。核验仅消费最终文件并比对字节。同 ID 同内容返回 duplicate，异内容返回 conflict。
 - 以本机 Orca CLI 帮助为准，既有回归支持普通本机 Run 和已知请求重放。真实断连、跨身份、legacy、paired server 和终端跨创建者存活列入升级回归。若必须镜像 Orca 生命周期才能支持某个场景，停在原生可确认的边界。
 
-AGY 极轻全程协调，独立审查须由新上下文 worker 承担。
+当前合格交互会话担任唯一协调者，独立审查须由新上下文 worker 承担。
 
 工作区选型见 [权威规则](../.agents/skills/autonomy/references/authoritative-rules.md)。
 

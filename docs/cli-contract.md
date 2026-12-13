@@ -11,7 +11,7 @@
 
 精确匹配 `(agent, profile, model)` 元组。重复元组、重复 JSON 键、缺失或额外字段、类型错误、空白路由字段和非法计费值均拒绝加载整个策略表。
 
-## dispatch
+## dispatch（仅未冻结底层兼容）
 
 ```text
 python3 conflux.py dispatch --policy <path> --agent <agent> --profile <profile>
@@ -21,6 +21,7 @@ python3 conflux.py dispatch --policy <path> --agent <agent> --profile <profile>
 
 - `--orca-bin` 默认 `orca`。`--cwd` 必须为现有目录，并作为 Orca 子进程的工作目录。
 - 付费路由要求非空白理由。未知路由、非法策略、非法工作目录或透传冲突以状态码 2 拒绝，且不调用 Orca。
+- `--user-directive <reason>` 或付费路由的 `--authorize-paid <reason>` 表示用户本轮显式授权，具有最高优先级：免二次确认与不适用额度渠道的币种/金额上限追问，跳过 AGY 5h 配比门禁与 `avoid`/`restricted` 软偏好；`disabled` 与账本记账底线不可绕过。AGY 派单其他情形仍按原门禁 fail-closed。
 - 执行 `orca orchestration worker-start --agent <agent> --model <model>`，随后连接原生参数，保持其顺序和内容。匹配到 `model: default` 路由时，省略 Orca 的 `--model` 参数以跟随客户端默认模型。切片 1 的 `profile` 是本地策略标签，由调用者提供。Orca 的实际配置和工作区选择由 Orca 环境及原生参数决定。
 - 原生参数禁止出现 `--agent`、`--model`、`--profile`、`--cwd`，包含 `--flag=val` 形式。匹配路由的 `keep_open_default` 为真且参数未含 `--keep-open` 时，在末尾追加一次。
 - 透传 Orca 的 stdout、stderr 和退出码。启用账本时可传原生 `--json` 以获取 JSON 回执。只有退出码为 0 且顶层 `dispatchId` 或 `result.dispatchId` 为非空白字符串时才追加，账本全历史按 ID 去重。成功派单但缺少可解析的 ID 时向 stderr 告警。
@@ -29,7 +30,7 @@ python3 conflux.py dispatch --policy <path> --agent <agent> --profile <profile>
 
 独立审查和 AGY 门禁见 [权威规则](../.agents/skills/autonomy/references/authoritative-rules.md)。
 
-AGY 极轻全程协调，独立审查须由新上下文 worker 承担。
+当前合格交互会话担任唯一协调者，独立审查须由新上下文 worker 承担。
 
 工作区选型见 [权威规则](../.agents/skills/autonomy/references/authoritative-rules.md)。
 
@@ -39,8 +40,10 @@ Orca 托管聊天和终端可省略 `--from`。原生外部客户端须建立专
 
 ## usage
 
+`--preflight` 校验策略并在 JSON 中增加原样 `policy_routes` 数组；路径依次为 `--policy`、`CONFLUX_POLICY`、`~/.config/conflux/policy.json`。缺失或无效时 stderr 报错并退出 2，不输出 JSON。
+
 ```text
-python3 conflux.py usage --ledger <path> [--codex-sessions-dir <path>] [--codex-jsonl <path> ...] [--agy-brain-dir <path> ...] [--agy-log-dir <path> ...] [--session <id>] [--now <iso8601>]
+python3 conflux.py usage --ledger <path> [--codex-sessions-dir <path>] [--codex-jsonl <path> ...] [--agy-brain-dir <path> ...] [--agy-log-dir <path> ...] [--session <id>] [--now <iso8601>] [--preflight] [--policy <path>]
 ```
 
 - 便利贴文件存在时可选输出 `pending_frictions: N`，供用户按需审阅；流程见 [便利贴](../README.md#便利贴)。
@@ -99,4 +102,73 @@ AGY 派单使用 `--agy-brain-dir`、`--agy-log-dir` 和 `--codex-sessions-dir` 
 
 数据源读取失败时 `usage` 的门禁字段均为 null、`agy_allowed_next` 为 false 且 `token_gate_status` 为 `unavailable`；无法读取的 `agy_coordinator` 或 `agy_safety_monitor` 单独为 null，其他成功的观察字段仍可用。显式 `--codex-jsonl` 文件无法读取时该项 `status` 为 `unavailable`，不会改变独立门禁结果；账本或无效观察数据仍按原规则报告错误。
 
-适用上下文达到 80000 时返回 `compact_suggested: true`，低于阈值省略；该提示不产生 stderr 输出。
+上述交接和以下压缩字段仅是兼容提示，不触发自动操作。Skill 按 min(模型实际可用窗口, 可使用最高档) 判断。适用上下文达到 80000 时返回 `compact_suggested: true`，低于阈值省略；该提示不产生 stderr 输出。
+
+## V2
+
+本机协作模式，用 `conflux v2 <op> --input <file>`（简写 `-f`）读取单个 JSON 对象，省略文件时读取 stdin。退出 2 后查 status，已登记的未知尝试禁止重放。以下示例只在用户冻结、资源已核实、当前目录为目标工作区时执行。最后的 dispatch 会真实启动 Orca。使用仓库自带 bin/conflux 或已安装的同版入口。
+
+### 派单边界与预检
+
+- 旧 `conflux dispatch` 检查当前与目标目录的活跃冻结及本地 preferences.json。匹配 disabled、restricted 或 avoid 即拒绝，default 保守检查同代理所有模型。requirePaid 必须匹配付费策略。
+- 两种 preflight 均返回 `state_writability`（ledger、friction 的 writable 与修复提示）及 `orca_permissions`。AGY structured 继承父会话权限，不能凭代理名认定只读。
+- 池内 `profiles[].costWeight` 是正数静态相对耗额权重，默认 1。同池同 agent/model 不得冲突。执行基础成本为 cost × costWeight，再扣缓存抵免、计失败恢复与返工，协调成本不乘权重。护栏自动成本校准可由请求 `costCalibrate:true`、池 `costCalibrate:true` 或 `CONFLUX_COST_CALIBRATE` 开启：至少 5 条同代理/模型/渠道的实测样本才按中位数调整，权重夹在 `[0.5, 2.0]×静态`，缺样本、无参考成本或异常一律回退静态值，结果在 selection/costs 中标记来源。
+- 用户显式授权（`userDirective`，含冻结卡片或本次请求）为最高优先级：Claude/Antigravity Opus、`dsh` 等通道免二次确认、免不适用额度渠道的币种/金额追问、跳过 AGY 5h 配比门禁、`dsh` 低风险限制及 `avoid`/`restricted` 软偏好；`disabled` 硬拦截与账本记账仍不可绕过，协调者提议或意图模糊不算授权。
+
+### 冻结目录与实机核验
+
+- 在目标 Orca 工作区根目录运行 freeze。快照绑定真实 cwd、设备号及 inode；dispatch、intent、claim 和附 retry 的 receipt 在原目录外拒绝。读取 status 或 progress 不改变绑定。旧快照缺绑定时先核清未决动作并重新冻结新 Run，不得手工修改快照。相同路径替换目录也须重核。
+- 卡片 current 会传单个参数 `path:<冻结目录绝对路径>` 给 Orca 的 --worktree。原生 current 指协调者工作区，即使 CLI 在子仓运行也可能落到原仓。禁止请求覆盖 cwd、worktree、repo 或 baseBranch。
+- new-child 仍由 Orca 在协调端工作区下创建。仅可使用同一绑定目录的本机专用终端 from。预留前及启动前，terminal show 返回的 handle、worktreeId 必须和指定终端、worktree show 的本地路径及 ID 对应，启动显式绑定 repo ID。托管聊天无可核实的终端、父级不符或元数据缺失均停止，不改成原地写。子工作区不保证携带未提交内容，依赖脏快照的测试不可在新子级替代同版测试。
+- 实机检查先执行 `pwd -P` 和 `orca worktree show --environment local --worktree "path:$(pwd -P)" --json`，核对 result.worktree.path。按下例在同一目录冻结和派发只读核验，要求 worker 先报告 `pwd -P`、`git rev-parse --show-toplevel` 与 `shasum -a 256 conflux_routing.py tests/test_v2.py`，和冻结目录逐项比对后再跑测试。路径或指纹不一致立即停止，不能以测试数量代替身份核验。
+
+### 自动派单示例
+
+默认无需创建 routing.json。仅当未传 candidates、未设置 CONFLUX_ROUTING 且用户目录没有 routing.json 时，按现有 policy、本地 TTL 目录缓存与个人偏好对已核实资源池自动枚举候选。支持跨领域低风险 read、S/M 难度的调研、设计、只读制作与验证，不推定工具、独立资格、写权限、质量分或付费许可。若某代理已配置非 default 精确策略（支持同代理多个 profile），则按目录支持的 effort 自动枚举精确组合，优先精确且缺失/过期目录时 fail-closed，绝不降级 default 绕过禁用；未配置精确策略时仍兼容唯一非付费 default profile。默认渠道资格统一由适配器校验，无固定代理白名单，允许新增已授权非付费渠道并支持单池多代理/多配置混池（通过池内 `agents` 与 `profiles` 数组声明各 `model+effort` 独立估耗、时长、资格与 `trial: true`）；DSH 仍限调研、验证且须 poolQualified=true。available=true、cost、seconds 与余额均须实测或有保守依据，不能用示例代替实测。AGY 仍须通过实时门禁。显式配置错误、过期、无合格候选均停止，不回退。
+
+在受控 scratch 准备三个文件，按实际任务替换示例值。freeze.json 只登记一次，预算按各池自身单位。卡片按拓扑顺序列出，可冻结 tools、minimum、deadline（可用秒数）、worktree（current 或 new-child）与指定 route。
+
+```json
+{"project":"demo","task":"deck","run":"r1","owner":"session1","confirmed":true,"title":"答辩","contract":"只读核对页数","budget":{"weekly":5},"decisions":["保留原口径"],"next":"核对页数","nodes":{"pages":{"role":"verify","domain":"ppt","difficulty":"M","goal":"页数","inputs":"v3","output":"核对记录","evidence":"逐页渲染","risk":"low","permission":"read","deps":[]}}}
+```
+
+key.json 用于查询。
+
+```json
+{"project":"demo","task":"deck","run":"r1"}
+```
+
+request.json 用于派单。spec 须替换为真实的规范绝对路径，内容为冻结的只读任务说明和回报要求。示例余额与 Unix 失效秒数须换成当前实测值。外部终端另传 from 专用锚点，Orca 托管内省略。
+
+```json
+{"project":"demo","task":"deck","run":"r1","owner":"session1","epoch":1,"version":1,"node":"pages","action":"verify-v3","target":"deck-v3","spec":"/absolute/scratch/pages.md","authorized":true,"pools":{"weekly":{"agent":"codex","available":true,"cost":2,"seconds":120,"balance":10,"closing":2,"expires":1800000000}}}
+```
+
+```sh
+bin/conflux v2 freeze --input "$SCRATCH/freeze.json"
+bin/conflux v2 dispatch --input "$SCRATCH/request.json"
+bin/conflux v2 progress --input "$SCRATCH/key.json"
+```
+
+- 以 project、task、run 为键，使用稳定公开短标识。freeze 仅限明确冻结，contract 保存原文或结构化原件，decisions 含否决及理由，nodes 依赖先列（节点可附 `stage` 与 `scope`，顶层可附 `stageBudgets` 与 `coordPool`）。status 可省 run，private=true 仅供本机受控读取。所有更新另带当前 owner、epoch、version，初值 1，使用命令返回值继续。未变更不递增。声明均由受信协调者核实，不能抵抗同账户篡改。
+- checkpoint 带 next、可选 blocker、decision、files（已定版原件的真实绝对路径数组，每版不同路径）与 untrackFiles（解绑已变化、已删除或不再跟踪的原件路径数组）。只有本次命名的文件跳过指纹校验：files 重新登记指纹，untrackFiles 移除绑定；未命名的变化原件仍以 `artifact_fingerprint_mismatch` 拒绝。close/archive 只带当前 owner/epoch/version，须在冻结目录执行，已定版产物变化不阻塞收口，但有未知/ launching 在途尝试时默认 `inflight_attempt` 拒绝（显式 `force:true` 例外），收口后再写入返回 `already_closed`。
+- claim 带 new 新会话、stopped 与 reconciled 均为 true，表示旧协调者已隔离、原生对账完成。文件变化拒绝写入。单个 runs.json 以 SHA-256 检查完整性，同目录排他锁、临时文件和原子替换保证跨 Run 预留串行。身份索引扫描快照，无单独数据库。损坏须人工恢复，勿删除锁。
+- 脱敏原因码：v2 失败仅向 stderr 输出 `reason=<code>` 机器可读短码（如 `stale_owner_or_version`、`artifact_fingerprint_mismatch`、`missing_field:<field>`、`launch_failed`），路径、用户名和令牌样内容不外泄；进度表对模型、理由与执行者做公开值清洗，敏感或超长内容显示为隐藏/缺失，原文仅在受控 `status private` 内核对。
+- 特殊能力按需由协调者登记在 ~/.config/conflux/routing.json，或由 CONFLUX_ROUTING 指向文件，结构为 {"candidates":[...]}。每项含精确 route 三元组、pool、channel、ability 三元组、permissions、risks、tools、quality、cost、seconds 和 allowed、available、local。受信目录优先。
+- v2 dispatch 在 V2 锁内按岗位、领域、难度、风险、权限、工具和本机可用性筛选。旧协议无目录时兼容内联 candidates。独立审阅要求 read 和 independent=true，须新上下文。DSH 仅低风险且 poolQualified=true，禁止独立审阅、协调与操作。AGY 实读原五小时门禁，禁止用外部布尔值替代。模型 default 省略 --model，不得指定 effort。
+- pools 以共享池为键，可选 `sharedPool` 标识实际共享池（未设时以池键标识；`sharedPoolUnknown=true` 时未知池保守加罚但不锁死），按持久化 `sharedPool` 身份跨 Run 去重，异池同名不扣（`intent` 同样识别 `sharedPool` 与 `coordPool`）；`absent` 确认未发生且无 `actual` 时释放池占位与预算，未知状态仍锁定。跨池 `coordReserve` 独立记在 `coordPool`/`coordSharedPool`（缺失 `coordPool` 配置或别名信息时若需协调扣款则拒绝，绝不静默漏扣），并防重、按实测/未发生正确释放与计入预算。balance 为扣除已结算后的可用量，closing 为收尾预留，可选 `reserves`（`coordinate`/`review`/`recovery`/`closing`）、`coordReserves`（按 `id`/`node`/`role` 去重）、`coordPerWork` 与 `coordBurnRate`（仅在同单位且来源可信、`burnTrusted` 未置 false 且 `burnSamples >= 1` 时生效，按剩余工作/时间与在途负载及 `coordReserve` 去重计提动态沟通预留，绝不重复计提或虚构）；`frozen=true`、过期、`rateLimitUntil > now` 或 `rateLimit429 > 0` 停用。可选 `capacity`+`windowSeconds`+`resetAt` 或同单位 `burnRate` 计算消耗趋势（须单位一致且来源可信，缺失、冲突或 `free > capacity` 不虚构可信趋势，兼容旧单池）：趋势推算始终使用真实池余额，禁止使用 Run/阶段截断余额；额度偏快时施加跨池软避让，配合 `coordPool` 施加实际共享池同池软避让，明显优势仍可同池，未知或异单位趋势保守加罚但不锁死。可用额取扣除全部在途与去重预留后的余额、扣除本 Run 实耗和未结预留的冻结预算以及阶段预算（`stageBudgets`/`budget.stages`，同时受阶段 `cap` 与分池上限约束，禁止跨币种混加）三者较小值。双向增量成本分列协调成本（`coordCost`、`review`、`coldStart`、`handoff` 扣减 `coordCacheCredit`）与执行成本（`cost` 扣减 `cacheReuseCredit` 加 `failure × (recovery + rework)`），禁止跨币种混加；总耗时（`seconds + coordSeconds`）受 `deadline` 约束；`dispatch` 返回 `costs` 与 `credibility`（无实测标 `缺实测`/`估算`，绝不虚构）。排序按新增付费、Avoid 兜底层级、综合分（含消耗压力、同池软避让、偏好近距软优势与有限实绩调序）、总耗时与同模型保守档位顺序（S 选低档、M 选 `medium` 或保守低档，不把不同模型档位直接等价，平局绝不按字典序误选 `high`），无固定模型平局偏袒；偏好仅在资源相近时提供软优势而不压过池消耗压力，且不被历史实绩覆盖。paid 及 Claude/Opus（或个人偏好 `requirePaid=true`）必须精确 paid 策略和本次 paid 对象，含 authorized=true、route、channel、run、node、owner、epoch、version、purpose、currency、cap，币种与池一致。请求禁止注入 `catalog` 字段；显式模型/档位在目录缺失、过期或失效时一律拒绝。
+- 新增只读与运维子命令：`conflux v2 catalog`（只读调用 `orca agent models --json` 并按 TTL 缓存，返回与 `policy.json` 的精确交集及只读 `discovered_unlisted`，绝不自动扩权）、`conflux v2 preflight`（合并策略、目录交集与个人偏好统计；`conflux usage --preflight` 同样自动按 TTL 发现目录）、`conflux v2 merge-prefs`（合并 `base` 与 `override` 个人偏好 JSON 到 stdout，不改写用户文件）、`conflux v2 perf`（查询或经 `confirmed=true` 解除 `suspended` 状态进入 `reverify`）。
+- 仓外个人偏好文件默认为 `~/.config/conflux/preferences.json`（可用 `CONFLUX_PREFERENCES` 指定），结构为 `{"version":1,"rules":[{"agent":str,"model"?:str,"effort"?:str,"tier":"preferred"|"normal"|"avoid"|"disabled"|"restricted","priority"?:int,"roles"?:[str],"domains"?:[str],"modes"?:["chat"|"terminal"],"requirePaid"?:bool}]}`；仅在策略交集内收窄与排序，严格层级优先（`disabled > restricted > avoid > preferred > normal`）并合并 `modes`/`requirePaid` 约束：`disabled` 严格拒绝且禁止降级 `default` 绕过，`avoid` 仅作无其他合格候选时的兜底且禁止通过换档或 `default` 规避，`preferred` 仅在资源相近时优势且不被本地实绩覆盖。
+- 已知多档的精确模型必须显式选档。命中 restricted 时，restrictedAuthorized 或 paid 须为对象，authorized 为 true 且 run、node、owner、epoch、version、route、channel、effort、environment、mode 全部精确匹配（无档位或模式填 null）。付费另验原有 paid 授权。禁止用 default 绕过 restricted。
+- 本地实绩存 `~/.local/state/conflux/v2/perf.json`，按 `(agent, model, modelVersion, effort, environment, domain, role, difficulty[, mode])` 隔离。目录 resolvedModel 映射回请求路由，缺实测模型不计分。运行时模型、版本、档位、环境或指定模式漂移时清空目标单元旧样本，漂移尝试不参与重验计分。细粒度样本不足时分层池化：同版本先按 `(agent, model, version, effort, domain, role)` 汇合，再按去掉版本的核心维度汇合，至少 5 个有效样本才有限调序（±0.15）；同版本 `suspended` 仍阻断，`reverify` 只抑制加成而不借用旧历史；试用限低风险非付费且非 `default`/非独审操作节点，可通过显式 `candidates` 或池内 `profiles` 的 `trial: true` 接通真实派单，必须提供正数独立 `trialBudget`和有效 perf，排除 coordinate、review、operate 及独立任务。按 agent 与解析后模型共享冷启动试用额，`trialColdStartCount` 为 1–3 的整数，默认 N=3。冷启动仍计入累计预算与试用次数，耗尽后要求含本次的全局试用数不超过总派单数乘 `trialMaxRatio` 向下取整（比例始终须大于 0 且至多 0.05）；同一次 `attempt` 在 `receipt` 与 `accept` 间最多计 1 个有效样本；`receipt`/`accept` 传 `majorError=true` 立即暂停该单元；版本或实测模型漂移标 `reverify` 重验。`receipt` 可传 `actualModel`/`actualEffort`/`actualEnvironment`/`actualVersion`/`actualMode` 登记实际运行信息（存于 `observed`），与请求（`plan.requested`）严格区分，`default` 不传 `--effort` 且不冒充实测。`progress` 仅向 stdout 输出纯文本 Markdown 表格（含模型/档位与选路依据）并可附单行流程图，禁止生成展示文件；仅复杂多维矩阵或交互对照且支持 `ORCA_CHAT_SCRATCH_DIR` 时用 `orca-chat-visuals` 内联 HTML，不属于额外 `.md` 文件。
+- v2 dispatch 自动生成 attempt，先持久化，再从当前目录调用 orca orchestration worker-start，成功时记账绑定 dispatch。失败先核对 request-show、inbox、worker-list 及产物。可用 bind 补 node、attempt、dispatch。非派单外写用 intent，带 node、action、target、attempt、pool、reserve、balance、closing、expires、authorized=true，禁止用它绕过托管派单。
+- receipt 带 node、attempt、dispatch、message、result（done 或已确认未发生的 absent）、stopped=true、evidence、可选 actual（及/或分列 `coordActual` 与 `execActual`，三者共存时须一致，缺项不虚构）和实际回报的公开执行者短标识 executor。未回报执行者时进度表只标派单配置或未回报，时间按 UTC 展示。非 Orca 动作用目标回执与消息唯一号。迟到或重复拒绝，保留原生记录。未结算用 settle 带 node、attempt、bill 与 actual（或 `coordActual`+`execActual`）。确认未发生时在 receipt 附 retry 对象（新请求的 action、target、spec、authorized、pools 等），先保存 absent 再自动派一次不同池、渠道与执行配置的合格备用。备用未通过时原回执仍保存。亦可只对账，稍后按新版本调用 v2 dispatch 自动换路。不得修改动作、目标和 Spec 摘要。非派单外写仅一次 takeover=true（同样受 `stageBudgets` 与共享池去重约束）。退回重做须新动作号和 reworkConfirmed=true，第三轮 fresh=true。禁止借返工重复外写。
+- accept 带 node、state、evidence。passed 可附 reviewDispatch（非空且不同于本节点全部历史派单）及 artifactFingerprint（64 位十六进制，可带 sha256: 前缀），随审查记录保存。passed 要求 screen=true、review=APPROVE、independent=true；防自审另核 reviewerOwner/reviewSession 不等于协调者、reviewDispatch 不等于实施派单，防打回未返工强收要求 REQUEST_CHANGES/returned 之后有更新的有效 done 尝试（或多于一次完成记录）。waived 要求 userConfirmed=true；传 `incremental=true` 时按风险校验（`low` 允许增量；`medium` 须带非空且未标 `scopeUncovered` 的 `scope` 并完整覆盖节点冻结 `scope`；`high` 与 `review`/`operate` 岗位须带 `fullVerified=true` 禁止仅增量放行）。returned、void 或 `invalidate=true` 沿依赖链作废已有尝试，若附 `changedScope` 则同时按风险作废 `scope` 重叠节点（可选 `invalidateHighRisk=true`），不误伤无关已通过低风险节点。下游未启动节点保持待核验，依赖恢复前不得启动。失效尝试的迟到回执只对账，不能通过或豁免。首跑、确认未发生后的接管、允许的返工均在预留成功后重新待核验，旧验收证据保留在 reviews，已完成的 operate 禁止重放。feedback 带 node、draft（当前快照版本）、state（pending/accepted/deferred/rejected）、reason、impact、可选 retest（高风险 `accepted` 且带 `retest` 或显式 `invalidate=true` 触发作废），追加历史。progress 仅向 stdout 输出精简纯文本 Markdown 表格（含 `协调成本`、`执行成本` 分列与 `可信度`，无实测禁止虚构，多币种实测分列不混加），不创建展示文件。由 worker 使用原生 task-update 被动登记，协调者按回执更新快照并在对话中贴表。标识只填公开短名称，敏感内容通过 private 核对。耗时截至快照时间，区间仅统计已完结尝试。handoff 带 node 导出六行并按最高节点风险校验（`medium`/`high` 核无 `pending` 反馈、已通过证据及产物指纹一致；`high` 另禁未解除阻塞、非 `highRiskConfirmed` 豁免及仅增量未全验通过），仍须走既有 publish 和 verify。
+- replay 读取离线同输入配对结果，见 test_replay。登记版本、渠道、effort、工具及岗位领域难度，3–5 个 smoke 后锁 checker、隔离环境和隐藏反例，主观盲评分歧交人复核。每层预冻 minimum 和 tolerance，所有指标越低越好。quality.* 记录首轮失败、严重漏报、回归、来源错误及人工拒绝，pool.*、fee.* 按池及币种分别计入失败、返工和评测分摊。seconds 为端到端秒数，可加首成果、阻塞、恢复、启动延迟、提示词长度和配置量。violations 列授权越界、重复外写或错误放行。输出逐项、median、P95。质量不退且同一资源或速度逐例改善才可建议小流量试用，不证明等效，不改变默认。别名、工具或提示变化仅复测受影响组合。
+
+## V2.3
+新任务 freeze 默认 protocol="2.3"，显式版本仅接受该字符串，每个逻辑任务一个 Run，节点按阶段登记。沿用可信资源池名称、单位与总预算，确认宿主实际订阅后传 coordPool，未知不猜、展示告警。跨 Run 仅用同 task 的 parentRun、parentVersion 续接，不重置预算、尝试及返工。新会话先对账 claim。
+派单只描述要求并提供冻结预算各池实测快照，不内联候选。优先受信 routing.json，否则在冻结时用 qualifications 一次登记有证据的完整候选（含写入和独审资格），缺省只自动枚举合格低风险只读。唯一候选核对排除原因，连续同档重估成本及替代。用户点名才可冻结 route 和 userDirective。按每步影响、时限及工具重新估难度，变更时附 difficulty、difficultyReason，不降风险和验收。审写隔离。
+同风险同目录的小改动核对净差异后合并，敏感操作拆开。重复审批先检查工具选择，不自动放行。仅报告阶段变化、阻塞和验收，按消息 ID 去重。可信 Conflux 仓库的确定性测试、差异检查由验证岗运行  python3.12 conflux_check.py tests 或 diff，失败才安排诊断。独审复用同快照可信证据，风险升高重跑，禁止重复派单跑同组测试。
+协议字段为字符串 "2.3"。兼容旧入口不具备父预算约束。资格按 candidates 结构提供，受信目录存在时取代冻结资格，不混合。未核实写权限或独审能力时停止。selection.count 按路由、档位、环境、池去重。继承要求同 owner、同预算、同协调池，无未结操作，已有记录的卡不可替换，旧 Run 封存。协调者负责保持任务标识和资格真实。
+本地 tests 仅对可信仓库使用。默认重跑；确认确定性且能提供外部依赖和环境指纹时设 CONFLUX_CHECK_DEPS，结合工作树、命令、进程环境指纹最多复用最近成功结果 300 秒。外部输入不明、风险升高时取消该变量。diff 不缓存。无额外展示文件。

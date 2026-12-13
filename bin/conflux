@@ -38,29 +38,22 @@ case "${1-}" in
         if [[ "$ledger_set" == false ]]; then
             options+=(--ledger "${CONFLUX_LEDGER:-$HOME/.local/state/conflux/ledger.jsonl}")
         fi
-        if [[ "$brain_set" == false ]]; then
-            if [[ -n "${CONFLUX_AGY_BRAIN_DIR:-}" ]]; then
-                IFS=: read -r -d '' -a brain_dirs < <(printf '%s\0' "$CONFLUX_AGY_BRAIN_DIR")
-            else
-                brain_dirs=("$HOME/.gemini/antigravity-cli/brain" "$HOME/.gemini/antigravity/brain")
-            fi
-            for brain_dir in "${brain_dirs[@]}"; do
-                if [[ -n "$brain_dir" && ( -d "$brain_dir" || ( -n "${CONFLUX_AGY_BRAIN_DIR:-}" ) ) ]]; then
-                    options+=(--agy-brain-dir "$brain_dir")
+        if [[ "$command" == usage ]]; then
+            while IFS= read -r -d '' flag && IFS= read -r -d '' path; do
+                if [[ "$flag" == --agy-brain-dir && "$brain_set" == false ]] ||
+                   [[ "$flag" == --agy-log-dir && "$log_set" == false ]]; then
+                    options+=("$flag" "$path")
                 fi
-            done
-        fi
-        if [[ "$log_set" == false ]]; then
-            if [[ -n "${CONFLUX_AGY_LOG_DIR:-}" ]]; then
-                IFS=: read -r -d '' -a log_dirs < <(printf '%s\0' "$CONFLUX_AGY_LOG_DIR")
-            else
-                log_dirs=("$HOME/.gemini/antigravity-cli/log" "$HOME/.gemini/antigravity/log")
-            fi
-            for log_dir in "${log_dirs[@]}"; do
-                if [[ -n "$log_dir" && ( -d "$log_dir" || ( -n "${CONFLUX_AGY_LOG_DIR:-}" ) ) ]]; then
-                    options+=(--agy-log-dir "$log_dir")
-                fi
-            done
+            done < <(PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
+import sys
+from argparse import Namespace
+from conflux_token_gate import windows_sources
+args = Namespace(agy_brain_dir=[], agy_log_dir=[], codex_sessions_dir=None)
+windows_sources(args, strict=True)
+for kind in ("brain", "log"):
+    for path in getattr(args, "agy_" + kind + "_dir"):
+        sys.stdout.buffer.write(("--agy-" + kind + "-dir").encode() + b"\0" + str(path).encode() + b"\0")
+')
         fi
         if [[ "$codex_set" == false ]]; then
             options+=(--codex-sessions-dir "${CONFLUX_CODEX_DIR:-$HOME/.codex/sessions}")

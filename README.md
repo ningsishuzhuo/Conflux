@@ -3,15 +3,16 @@
 [![Tests](https://github.com/ningsishuzhuo/Conflux/actions/workflows/test.yml/badge.svg)](https://github.com/ningsishuzhuo/Conflux/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**状态：Alpha，当前版本 v0.7.1，接口可能调整。**
+**状态：Alpha，当前版本 v0.8.0，接口可能调整。**
 
-Conflux 是一个采用 MIT 许可的开源协作工具，由仅依赖 Python 标准库的轻量命令行工具（CLI）、共用协作规则和按需加载的技能组成。协调者可以用它依据五小时滚动窗口内的非缓存 token 与限流状态控制 Antigravity（AGY）派单，防止误用付费模型，并把已验收的任务交给新会话继续推进。Conflux 检查派单、记录成功回执和核验交接文件，任务执行与会话生命周期由 [Orca](https://github.com/stablyai/orca) 负责。
+Conflux 是一个采用 MIT 许可的开源协作工具，定位为“热层轻量 + 底层强约束多 Agent 协作调度内核”：上层只保留入口红线、共用协作规则和按需加载技能，下层用仅依赖 Python 标准库的 CLI 维护冻结状态、统一选路、预算预留与验收门禁。协调者可以用它依据冻结契约派发实施与独立审查，防止误用付费模型、重复外写和未返工强收，并把已验收的任务交给新会话继续推进。Conflux 检查派单、记录成功回执和核验交接文件，任务执行与会话生命周期由 [Orca](https://github.com/stablyai/orca) 负责。
 
 ## 核心能力与适用场景
 
 如果你已经在 Orca 中用多个客户端协作，需要让协调会话把工作交给合适的执行者，又希望每次派单和交接都有据可查，可以从 Conflux 的三项能力入手。
 
-- **控制订阅消耗与付费准入**。为可用代理配置路由，检查 AGY 与 Codex 的非缓存 token 配比，并要求付费路由携带明确的本次授权。
+- **控制订阅消耗与付费准入**。为可用代理配置路由，检查 AGY 与 Codex 的非缓存 token 配比，并要求付费路由携带明确的本次授权；用户本轮显式点名渠道/模型时按最高优先级直通（仅保留 `disabled` 与账本记账）。
+- **强约束收口与验收**。`v2 close`/`archive` 收口已冻结任务，`checkpoint` 用 `files`/`untrackFiles` 解绑变化原件；`accept` 防协调者/实施者自审，防打回后未返工强收。
 - **按阶段分工**。协调者先和用户对齐方案，再把调研、实施和验收分给不同角色。所有执行者直接向协调者回报，避免多层派单。
 - **跨会话续跑**。同一 Orca 工作区常规切会话优先使用 Orca 原生交接；需要长期归档、交接至 Orca 之外或锁定未授权的下一步时，可发布并核验交接单。
 
@@ -89,7 +90,7 @@ conflux usage
 技能为协调者 AI 提供工作流程和命令规范。CLI 执行准入硬校验、成功回执记账和交接核验，日常由 AI 自动调用。
 
 - [`conflux-autonomy`](.agents/skills/autonomy/SKILL.md) 是日常主入口。在对话中触发 `/conflux-autonomy`，或直接用自然语言提出代码、文案、演示文稿或科研需求。协调者 AI 依次推进预检、打磨、冻结、实施与审写分离验收，最后办理交接。
-- [`conflux-dispatch`](.agents/skills/dispatch/SKILL.md) 用于单次派单和查用量。释放、交接、发版和便利贴按需读 [dispatch 冷层](.agents/skills/dispatch/references/release-handoff.md)。例如，把一项已冻结的测试任务派给 Codex，再核对 Orca 回执。
+- [`conflux-dispatch`](.agents/skills/dispatch/SKILL.md) 用于单次派单和查用量。释放、交接、发版和便利贴按需读 [dispatch 冷层](.agents/skills/dispatch/references/release-handoff.md)。冻结后按节点自动选路，核对 Orca 回执。
 
 技能入口位于 `.agents/skills/`，只在相应任务触发时加载。协调者按当前动作加载自主推进技能同级 `references/` 冷层中的场景化验收与异常处理说明。实施或验收派单前读 [审查清单](.agents/skills/autonomy/references/review-checklists.md)，涉及授权门、已覆盖的重试或交接异常时读 [边界情况](.agents/skills/autonomy/references/edge-cases.md)。所需段落无法读取时，停在相关动作并报告。
 
@@ -97,7 +98,7 @@ conflux usage
 
 1. **在对话中提需求**。触发 `/conflux-autonomy`，由协调者检查本机路由、依赖和工作区。
 2. **在打磨期对齐方案**。和协调者明确目标、任务依赖、工作区和验收方式。需要查证时，由协调者派只读调研，再结合证据形成草案。
-3. **确认完整契约后执行**。你明确拍板后，协调者按任务图派发执行，并安排审写分离验收。上下文达到 80K 时提示主动压缩；达到 120K 软提示或用户主动切会话时，可按 [dispatch 冷层](.agents/skills/dispatch/references/release-handoff.md) 执行一步全交接，收到交接回执后原协调者停止。
+3. **确认完整契约后执行**。你明确拍板后，协调者按任务图派发执行，并安排审写分离验收。上下文阈值按 `min(模型窗口, 可使用最高档)` 计算，CLI 提示仅供参考。接近上限时先记录检查点，再考虑压缩或交接。需要交接或用户主动切会话时，按 V2 检查点、对账与唯一控制权接管规则交接。
 4. **随时查看用量**。手动运行 `conflux usage`，查看最近五小时的派单量、下一次 AGY 派单是否允许，以及可用的会话用量数据。
 5. **在新会话续跑**。里程碑验收通过或同一问题连续两次无收敛时安排交接；同一 Orca 工作区常规切会话优先使用 Orca 原生交接。需要里程碑长期归档、交接至 Orca 之外或显式锁定未授权的 `Next` 边界时，按需发布并核验六行交接单，新会话读取交接单并按 `Next` 续跑。
 
@@ -105,27 +106,15 @@ conflux usage
 
 | 角色 | 职责与约束 |
 | --- | --- |
-| 协调者（AGY / Orca 内 Gemini） | 极轻全程协调：需求打磨、定契约、重大决策、派单调度与最终验收结案；独立审查由新上下文承担。 |
-| 主力执行者（Codex） | 负责细节规划、实现、测试、调试、文档起草及回退独立审查。 |
-| DSH（DeepSeek Harness） | 做只读调研和客观验收。冻结后也可在干净工作区做小范围机械改动，并附 `git status`。只给一次机会，证据不足或失败即转 Codex。 |
-| Claude | 用于定点审查或重大裁决，默认拒绝。本轮明确点名 Claude、Claude Code 或 cc 且意图清晰时免二次确认，仍通过 `--authorize-paid` 记账。协调者主动提议或意图模糊时走 Orca 确认门。 |
+| 唯一协调者（当前合格交互会话） | 以沟通决策为主，长上下文/独立批量工作主动委派，按双向增量成本（协调+执行）与时限调度，不以减少派单为目标；独立审查须由新上下文承担。 |
+| 调研 / 设计 / 制作 / 验证 / 独立审阅 / 操作 | 七岗位与具体模型解耦，冻结后由 `conflux v2 dispatch` 在 `policy.json` 精确交集内联合选择模型、effort、渠道与环境；渠道限制由适配器执行，个人偏好通过仓外 `preferences.json` 配置。 |
+| 付费渠道（含 Claude / Antigravity Opus） | 默认拒绝。用户本轮显式点名或授权某渠道/模型（含 Claude、Antigravity Opus、`dsh` 等全部通道）时最高优先级：免二次确认、免不适用额度渠道的币种/金额上限追问、直通 AGY 5h 门禁与 `dsh` 低风险限制及 `avoid`/`restricted` 软偏好（冻结用 `userDirective`，未冻结用 `--user-directive`/`--authorize-paid`，付费路由另验本次 `paid` 对象）；仅 `disabled` 与账本记账不可绕过。协调者主动提议或意图模糊时走 Orca 确认门。 |
 
 工作区选型见 [权威规则](.agents/skills/autonomy/references/authoritative-rules.md)。
 
 #### 打磨与冻结
 
-打磨期先出草案，协调者保持零状态改动，包括禁止改文件和执行 `git fetch`、`git pull`、`git switch`。用户明确拍板前，只派 DSH 做只读调研，或由用户点名做只读评审。触发自主推进技能或说「按你的下一步来做」仍属于打磨期。
-
-冻结需要四项齐备：含依赖关系和工作区的任务图、由协调者持有的验收标准、执行安全红线、按共用规则执行的 Claude 点名授权策略。冻结确认单须写明小修、中等或发版档位，冻结后协调者不得自行降档。涉及不可逆外写（push/PR/发版等）、权限与安全边界、付费闸门或核心规则大改时至少为中等，不得归为小修或跳过独立审查。实际发版须走发版档。小修仍须经 DSH 初筛，不安排独立审查须在冻结确认单写明原因。中等包含实施与一次独立语义审查，实施者自检与实测均通过后可并行派发 DSH 初筛与审查，初筛转红则审查作废。发版走全流程。
-
-先判熔断。触及返工熔断条件时立即 `gate-create` 停机，不自动升级派单。熔断条件包括触及红线、同一指纹连续 2 次未消、已修指纹复现、旧指纹连续 2 轮未净减少、用尽总返工预算仍未通过。
-独立审查和 AGY 门禁见 [权威规则](.agents/skills/autonomy/references/authoritative-rules.md)。
-串行审查时，在审查单内联同一快照的 DSH 实测证据和改动清单。AGY / Claude 的只读审查单禁止传 `/tmp` 或工作区外证据路径。并行审查结论暂定，协调者核对同一快照的 DSH 回执后方可验收；DSH 缺证据或转红均不得验收，转红时该审查作废。
-审查核对多退出路径与异步竞态的状态顺序、外部输入（含 JSON `null`）与类型边界，以及跨 2 处及以上文档与代码的规则一致性。AGY 一律以内联 `worker_done` 回报交付（≤10 行），由协调者按需保存详情。其他模型结论 ≤10 行时内联，>10 行时落文件，回报仅附摘要和路径。DSH 初筛文件保存实测输出。
-
-具体要求见[审查清单](.agents/skills/autonomy/references/review-checklists.md)。
-
-草案应为 `git push`、拉取请求（PR）、Issue（包括 `Refs` 和 `Closes`）及发版等外部写操作写明唯一默认值和执行者。所有未决项须在冻结前拍板，外部写默认值须经明确确认。已冻结的默认值仅在参数或目标变化时重批。冻结后，执行者按授权范围交付，协调者依据约定证据验收。派单采用单层结构，执行者禁止继续派生执行者。
+冻结前先对齐任务图、验收标准、安全红线和付费授权；冻结后按约定实施与审查。具体流程、审查档位和止损见 [自主推进 Skill](.agents/skills/autonomy/SKILL.md)、[派单 Skill](.agents/skills/dispatch/SKILL.md) 及 [权威规则](.agents/skills/autonomy/references/authoritative-rules.md)。
 
 #### 写保护与客户端入口
 
@@ -141,7 +130,11 @@ conflux usage
 
 日常派单与交接主要由 AI 自动调用 CLI。你可以随时运行 `conflux usage`，通常只在排查报错、验证策略或手工补做交接时查阅本节。
 
-### `conflux dispatch` · 检查并派单
+### 冻结任务自动派单
+
+在目标工作区根冻结，并在同一目录执行 `conflux v2 dispatch < "$REQUEST"`。current 通过冻结绝对路径定位，new-child 须核实协调端父级。协调者准备任务、权限与资源快照，CLI 按现有策略与实测池选择合格候选（双向增量成本、可信同单位动态沟通预留、实际共享池跨池软偏好及阶段预算），普通低风险只读任务无需创建 routing.json、预留并启动 Orca。用 `conflux v2 progress < "$RUN_KEY"` 在对话中展示单行流程图加精简 Markdown 表格（含协调/执行成本分列与可信度）；仅复杂多维矩阵/数据图表/交互对照且支持 `ORCA_CHAT_SCRATCH_DIR` 时用 Orca 内联 HTML（聊天气泡内联富媒体，非额外 `.md` 文件）。见[可执行示例](docs/cli-contract.md#v2)。
+
+### `conflux dispatch` · 仅未冻结底层兼容入口
 
 使用安装生成的默认策略，在 Orca 聊天会话中可派 Codex 到当前工作区运行测试。
 
@@ -158,8 +151,10 @@ conflux dispatch --agent codex --profile default --model default --cwd . -- \
 
 ### `conflux usage` · 查看窗口内用量
 
+`--preflight` 同时返回 `policy_routes`；策略路径依次使用 `--policy`、`CONFLUX_POLICY`、`~/.config/conflux/policy.json`。缺失或非法策略退出 2 并在 stderr 报错。
+
 ```sh
-conflux usage [--agy-log-dir <path> ...]
+conflux usage [--preflight] [--policy <path>] [--agy-log-dir <path> ...]
 ```
 
 命令只读输出 JSON。窗口以协调世界时（UTC）计算，取 `now − 5h < ts ≤ now` 的记录，按 `dispatchId` 去重，重复时取窗口内最后一条。`--agy-log-dir` 可重复传入以指定 AGY 监控日志目录；安装入口未显式传入时按 `CONFLUX_AGY_LOG_DIR`（系统路径分隔符分隔）或自动发现的本机 AGY 日志目录读取，直接调用 Python 入口且未传目录时不输出 `agy_safety_monitor`。
@@ -198,7 +193,7 @@ conflux usage [--agy-log-dir <path> ...]
    conflux wait --dispatch "$DISPATCH" --environment local --json
    ```
 
-3. 运行时支持自动释放时，`worker_done` 后约 2 分钟释放，可用 `worker-show` 核对 `autoReleaseAt`。提前回收时显式调用 `worker-release`，保留终端时显式调用 `worker-keep-open`。不支持自动释放时，验收后手动释放一次性终端，保留工作树。原生外部客户端收尾时先核对各 Dispatch 的释放状态，按需执行 `worker-release`，再执行 `orca terminal close --terminal <handle> --environment local --json`。异常中断时按 `conflux-coord` 标题找到本次专用锚点，按同一顺序清理。
+3. `worker_done` 后的释放状态与时间以 Orca 原生状态和 `worker-show` 返回的 `autoReleaseAt` 为准。提前回收时显式调用 `worker-release`，保留终端时显式调用 `worker-keep-open`。不支持自动释放时，验收后手动释放一次性终端，保留工作树。原生外部客户端收尾时先核对各 Dispatch 的释放状态，按需执行 `worker-release`，再执行 `orca terminal close --terminal <handle> --environment local --json`。异常中断时按 `conflux-coord` 标题找到本次专用锚点，按同一顺序清理。
 
 原生客户端的派单 spec 须要求 worker 遇阻时带原因发送 `worker_done`，禁止调用 `ask`。`wait` 只读查询派单和邮箱，发现已有待答问题时返回 `3`。发布 handoff 移交控制权前核对释放状态，须立即释放时执行 `worker-release`；未释放须在 `Next` 写明当前归属及释放责任。
 
@@ -237,7 +232,7 @@ conflux handoff verify --dir handoffs --file handoff.md
 
 | 术语 | 含义 |
 | --- | --- |
-| AGY / Codex / DSH | AGY 全程协调，Codex 主力执行或回退独立审查，DSH 负责调研与客观验收。 |
+| 七岗位解耦 | 协调、调研、设计、制作、验证、独立审阅、操作与具体模型解耦；渠道约束由适配器管理，冻结派单按策略交集、池趋势与综合成本自动选路。 |
 | 五小时滚动窗口 | 从查询时间往前推五小时，左端点排除，右端点包含。 |
 | `dispatchId` | Orca 派单回执中的唯一标识，用于账本去重和对照执行结果。 |
 | `handoff` / `Next` | 记录跨会话接手信息的文件 / 接手后的具体下一步。 |
@@ -250,13 +245,17 @@ conflux handoff verify --dir handoffs --file handoff.md
 | 路径 | 内容 |
 | --- | --- |
 | [`bin/conflux`](bin/conflux)、[`bin/conflux.cmd`](bin/conflux.cmd)、[`install.sh`](install.sh) | Unix 和 Windows 入口、Unix 安装脚本。 |
-| [`conflux.py`](conflux.py)、[`conflux_usage.py`](conflux_usage.py)、[`conflux_token_gate.py`](conflux_token_gate.py)、[`conflux_safety_monitor.py`](conflux_safety_monitor.py)、[`conflux_handoff.py`](conflux_handoff.py)、[`conflux_wait.py`](conflux_wait.py) | 派单与入口分流、用量统计、token 门禁、安全监控、交接发布核验和等待派单。 |
+| [`conflux.py`](conflux.py)、[`conflux_usage.py`](conflux_usage.py)、[`conflux_policy.py`](conflux_policy.py)、[`conflux_token_gate.py`](conflux_token_gate.py)、[`conflux_safety_monitor.py`](conflux_safety_monitor.py)、[`conflux_handoff.py`](conflux_handoff.py)、[`conflux_wait.py`](conflux_wait.py) | 派单与入口分流、用量统计、token 门禁、安全监控、交接发布核验和等待派单。 |
+| [`conflux_state.py`](conflux_state.py)、[`conflux_events.py`](conflux_events.py) | V2 冻结状态机与事件/view，负责锁、版本、产物指纹、收口/解绑与脱敏原因码。 |
+| [`conflux_routing.py`](conflux_routing.py)、[`conflux_adapter.py`](conflux_adapter.py)、[`conflux_catalog.py`](conflux_catalog.py) | 统一选路与预算预留、渠道适配与偏好校验、目录 TTL 缓存与策略交集。 |
+| [`conflux_perf.py`](conflux_perf.py) | 分层实绩池化、试用限制、漂移重验与护栏成本校准。 |
+| [`conflux_check.py`](conflux_check.py) | 可信仓库内的确定性测试与差异核验入口。 |
 | [`policy.json`](policy.json)、[`examples/`](examples/) | 路由示例与客户端配置示例。 |
 | [`.agents/skills/`](.agents/skills/)、[`tests/`](tests/) | 按需技能与自动化测试。 |
 | [`AGENTS.md`](AGENTS.md)、[`CLAUDE.md`](CLAUDE.md)、[`GEMINI.md`](GEMINI.md) | Conflux 项目说明及 Codex、Claude Code 和 Gemini CLI 的技能入口。 |
 
 - **契约与设计**：[CLI 契约](docs/cli-contract.md)、[设计说明](docs/design.md)、[发布清单](docs/release-checklist.md)。
-- **架构决策记录（ADR）**：[Orca 管理生命周期](docs/adr/0001-orca-owns-lifecycle.md)、[轻量 CLI 与五小时配额](docs/adr/0002-thin-cli-billing-and-5h-quota.md)、[客户端写保护与回退](docs/adr/0003-client-native-guards-and-fallbacks.md)、[共用规则与按需技能](docs/adr/0004-agents-md-and-ondemand-skills.md)。
+- **架构决策记录（ADR）**：[Orca 管理生命周期](docs/adr/0001-orca-owns-lifecycle.md)、[轻量 CLI 与五小时配额](docs/adr/0002-thin-cli-billing-and-5h-quota.md)、[客户端写保护与回退](docs/adr/0003-client-native-guards-and-fallbacks.md)、[共用规则与按需技能](docs/adr/0004-agents-md-and-ondemand-skills.md)、[V2 强约束状态与路由内核](docs/adr/0005-v2-stateful-guardrails-and-routing-kernel.md)。
 - **前置调研**：维护工作区的 `docs/research` 有五份本地资料，发布树未收录。文件为 `01-local-to-vs-orca.md`、`02-oss-benchmark.md`、`03-spike-a-orca-lifecycle.md`、`04-spike-b1-guard-and-skills.md`、`05-spike-b2-billing-otel-dsh.md`。
 - **实测记录**：[协作摩擦日志](docs/friction-log.md)。
 
@@ -270,6 +269,7 @@ Conflux 负责派单准入、成功回执记账、只读统计及交接文件。
 python3 -m unittest discover -s tests -v
 ```
 
+- **v0.8.0** 定位为“热层轻量 + 底层强约束多 Agent 协作调度内核”：统一用户显式授权最高优先级（仅留 `disabled` 与账本底线），补 `v2 close`/`archive` 收口、`checkpoint` 的 `files`/`untrackFiles` 解绑、锁外 launch、脱敏原因码、分层 perf 池化、护栏成本自动校准、防自审/防打回未返工强收与信息可视化分层原则；新增 ADR 0005 记录从极简薄 CLI 到 V2 状态与路由内核的转向。
 - **v0.7.1** 修复 Windows CI 测试的 UTF-8 编码与跨平台假 `orca` 适配；TUI 首启卡滞时由协调者自主止损并转派。
 - **v0.7.0** 引入 AGY 五小时非缓存 token 门禁与 429 安全监控，对损坏日志头等不可用数据执行严格 fail-closed；统一极轻全程协调和权威规则，精简 Skill，以 `friction.md` 便利贴取代 `conflux evolve`，加入 80K `compact_suggested` 与入口 Python ≥3.10 自动选择。
 - **v0.1.0** 发布 Alpha，提供派单准入、五小时窗口和交接命令。
@@ -280,7 +280,10 @@ python3 -m unittest discover -s tests -v
 - **v0.5.1** 新增仅依赖 Python 标准库的只读命令 `conflux wait`，并补充与 AGY 等原生客户端双端互通的 Skill 分流约定。
 - **v0.5.2** 新增覆盖 CLI 与 Desktop 的 `conflux usage` 和 80K 告警；`conflux wait` 支持快速失败及 Claude 400/401/403 降级；安装器新增 `install.sh --check` 和 `~/.gemini/skills/` 软链接管理；统一 Codex 与 AGY 协调者约定，允许直接读取至多 3 个已知文件。
 - **v0.5.3** 落盘并同步语义审查分级与熔断规则。`conflux wait` 将非整型 `api_error_status` 归一为 `unknown`，防止前置畸形 transcript 块掩盖后续有效故障，并同步 CLI 契约的未结算派单说明。`install.sh` 支持探测 `python3.14`，安装测试通过 `shutil.which` 查找 `dirname`。
-- **v0.6.0** Skill 可跨仓独立使用，统一 AGY / Orca 内 Gemini 打磨流程，允许协调者轻量只读直查。上下文交接改为 120K 软提示并增加 `cache_hit_ratio`。派单前预检 `--ledger` 与锁的可写性，安装新增 `~/.claude/skills/` 目录软链。只读审查内联证据并核对审批邮件副产物。中等及以上默认按额度优先安排 AGY 审查，不足时回退独立 Codex。
+- **v0.6.0** Skill 可跨仓独立使用，统一 AGY / Orca 内 Gemini 打磨流程，允许协调者轻量只读直查。上下文交接改为 120K 软提示并增加 `cache_hit_ratio`。派单前预检 `--ledger` 与锁的可写性，安装新增 `~/.claude/skills/` 目录软链。只读审查内联证据并核对审批邮件副产物。独立审查按策略与五小时门禁择优安排新上下文合格候选。
 - **v0.6.1** 修复 Windows CI 的 UTF-8 文本读取问题，修复 Skill 指令漂移，并增强 AGY usage 诊断。
 
 项目采用 [MIT License](LICENSE)。
+
+### 本地 V2.3（v0.8.0）协作与联合选路
+[岗位与恢复](.agents/skills/autonomy/references/v2.md) · [命令与字段速查](.agents/skills/autonomy/references/v2.md#常用命令最小必填字段速查跨仓协作无需另读-cli-契约) · [完整契约](docs/cli-contract.md#v2)。支持 `orca agent models --json` 本地 TTL 缓存预检与精确策略交集、模型+effort+渠道+环境联合选路、去重预留与跨池软均衡、隔离实绩与 ≤5% 低风险试用、仓外个人偏好合并，以及单行流程图加精简 Markdown 进度表（不生成展示文件，复杂场景才用 Orca 内联 HTML）。

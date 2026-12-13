@@ -4,7 +4,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_PATHS = (
-    "conflux.py", "conflux_handoff.py", "conflux_usage.py", "conflux_safety_monitor.py", "conflux_wait.py", "install.sh", "bin/conflux", "policy.json", "README.md", "LICENSE",
+    "conflux_state.py", "conflux_events.py", "conflux_routing.py",
+    "conflux_adapter.py", "conflux_catalog.py", "conflux_perf.py",
+    "conflux.py", "conflux_policy.py", "conflux_handoff.py", "conflux_usage.py", "conflux_safety_monitor.py", "conflux_wait.py", "install.sh", "bin/conflux", "policy.json", "README.md", "LICENSE",
     "bin/conflux.cmd", ".github/workflows/test.yml",
     "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".agents", "examples",
     "docs/design.md", "docs/cli-contract.md", "docs/release-checklist.md",
@@ -38,6 +40,7 @@ class ReleaseTests(unittest.TestCase):
     def test_production_line_limits(self):
         for name, limit in (
             ("conflux.py", 200),
+            ("conflux_policy.py", 50),
             ("conflux_handoff.py", 90),
             ("conflux_usage.py", 150),
             ("conflux_safety_monitor.py", 150),

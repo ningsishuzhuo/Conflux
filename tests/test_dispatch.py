@@ -65,7 +65,7 @@ class DispatchTests(unittest.TestCase):
              "--agent", agent, "--profile", "default", "--model", model,
              "--cwd", str(cwd or self.root), "--orca-bin", str(self.stub),
              *options, "--", *native],
-            capture_output=True, text=True,
+            capture_output=True, text=True, env=dict(os.environ, HOME=str(self.root.resolve())),
         )
 
     def assert_called(self, agent, *native):
@@ -171,7 +171,8 @@ class DispatchTests(unittest.TestCase):
         command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
                    "--agent", "codex", "--profile", "default", "--model", "example",
                    "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
-        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        with subprocess.Popen(command, env=dict(os.environ, HOME=str(self.root.resolve())),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             try:
                 with selectors.DefaultSelector() as selector:
                     selector.register(process.stdout, selectors.EVENT_READ, b"stdout ready\n")
@@ -197,7 +198,8 @@ class DispatchTests(unittest.TestCase):
         command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
                    "--agent", "codex", "--profile", "default", "--model", "example",
                    "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
-        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        with subprocess.Popen(command, env=dict(os.environ, HOME=str(self.root.resolve())),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             child_pid = None
             try:
                 with selectors.DefaultSelector() as selector:
@@ -244,7 +246,8 @@ class DispatchTests(unittest.TestCase):
         command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
                    "--agent", "codex", "--profile", "default", "--model", "example",
                    "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
-        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        with subprocess.Popen(command, env=dict(os.environ, HOME=str(self.root.resolve())),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             blocked, other = (process.stdout, process.stderr) if saturated_fd == 1 else (process.stderr, process.stdout)
             try:
                 if break_other_stream:
@@ -280,7 +283,8 @@ class DispatchTests(unittest.TestCase):
         command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
                    "--agent", "codex", "--profile", "default", "--model", "example",
                    "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
-        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        with subprocess.Popen(command, env=dict(os.environ, HOME=str(self.root.resolve())),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             process.stdout.close()
             try:
                 self.assertNotEqual(process.wait(timeout=5), 0)
@@ -293,3 +297,65 @@ class DispatchTests(unittest.TestCase):
         lines = CLI.read_text(encoding="utf-8").splitlines()
         self.assertLessEqual(sum(bool(line.strip()) and not line.lstrip().startswith("#")
                                  for line in lines), 200)
+
+    def test_draft_and_frozen_workspace(self):
+        start = time.monotonic()
+        self.assertEqual(self.dispatch().returncode, 0)
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertFalse((self.root / ".local/state/conflux/v2").exists())
+        self.calls.unlink()
+        self.assert_rejected(self.dispatch(native=["--run=r"]))
+        card = dict(goal="g", inputs="i", output="o", evidence="e", risk="low",
+                    permission="read", deps=[], role="make", domain="code", difficulty="M")
+        request = dict(project="p", task="t", run="r", owner="one", confirmed=True,
+                       contract="secret", nodes={"a": card}, next="review", title="demo",
+                       budget={"x": 1}, decisions=["no publish"])
+        subprocess.run([sys.executable, str(CLI), "v2", "freeze"], cwd=self.root,
+                       env=dict(os.environ, HOME=str(self.root.resolve())), input=json.dumps(request),
+                       text=True, capture_output=True, check=True)
+        path = self.root / ".local/state/conflux/v2/runs.json"
+        before = path.read_bytes()
+        self.assert_rejected(self.dispatch())
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.dispatch(cwd=self.root.parent).returncode, 0)
+
+    def write_runs(self, runs):
+        from conflux_state import digest
+        path = self.root / ".local/state/conflux/v2/runs.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(dict(data=runs, sha=digest(runs))), encoding="utf-8")
+
+    def test_dispatch_skips_legacy_runs_without_workspace(self):
+        self.write_runs({"old": {"nodes": {}}, "invalid": None, "partial": {"workspace": {}},
+                         "other": {"workspace": str(self.root.parent)}})
+        result = self.dispatch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_called("codex")
+
+    def test_dispatch_blocks_only_unfinished_current_runs(self):
+        path = str(self.root.resolve())
+        nodes = dict(a=dict(acceptance="passed"), b=dict(acceptance="pending"))
+        for workspace in (path, dict(path=path)):
+            self.write_runs(dict(old={}, current=dict(workspace=workspace, nodes=nodes)))
+            result = self.dispatch()
+            self.assert_rejected(result)
+            self.assertIn("active frozen task", result.stderr)
+        for flags in (dict(sealed=True), dict(status="archived"), dict(status="closed")):
+            self.write_runs(dict(current=dict(workspace=path, nodes=nodes, **flags)))
+            result = self.dispatch()
+            self.assertEqual(result.returncode, 0, result.stderr)
+        nodes["b"]["acceptance"] = "waived"
+        self.write_runs(dict(current=dict(workspace=path, nodes=nodes, blocker="stale")))
+        result = self.dispatch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_local_rules_and_billing_alias(self):
+        path = self.root / ".config/conflux/preferences.json"
+        path.parent.mkdir(parents=True)
+        for tier in ("disabled", "restricted", "avoid"):
+            path.write_text(json.dumps(dict(version=1, rules=[dict(agent="codex", model="example", tier=tier)])))
+            self.assert_rejected(self.dispatch())
+            self.assert_rejected(self.dispatch(options=["--allow-avoid"]))
+        self.routes[2]["billing"] = "payg"
+        self.write_policy()
+        self.assert_rejected(self.dispatch("claude", options=["--authorize-paid", "review"]))

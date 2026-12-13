@@ -74,6 +74,26 @@ sys.exit(int(sys.argv[8]))
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_preflight_policy_selection_and_errors(self):
+        expected = json.loads(self.policy.read_text())["routes"]
+        default = self.root / ".config/conflux/policy.json"
+        default.parent.mkdir(parents=True)
+        default.write_text(self.policy.read_text())
+        self.env["HOME"] = str(self.root)
+        self.assertEqual(self.usage("--preflight")["policy_routes"], expected)
+        alternate = [{**expected[0], "model": "alternate"}]
+        default.write_text(json.dumps({"routes": alternate}))
+        self.env["CONFLUX_POLICY"] = str(self.policy)
+        self.assertEqual(self.usage("--preflight")["policy_routes"], expected)
+        self.assertEqual(self.usage("--preflight", "--policy", str(default))["policy_routes"], alternate)
+        for value in ("missing", "bad"):
+            path = self.root / value
+            if value == "bad": path.write_text("{bad")
+            result = self.run_cli("usage", "--preflight", "--policy", str(path))
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("cannot load policy", result.stderr)
+            self.assertEqual(result.stdout, "")
+
     def test_pending_frictions_counts_content(self):
         path = self.root / "friction.md"
         path.write_text("# Heading\n\n- first\n  second  \n # Other\n", encoding="utf-8")

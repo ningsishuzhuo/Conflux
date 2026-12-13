@@ -73,7 +73,20 @@ else
   mkdir -p "$HOME/.config/conflux" "$HOME/.local/state/conflux" "$HOME/.local/bin" "$HOME/.agents/skills" "$HOME/.gemini/skills" "$HOME/.gemini/config/skills" "$HOME/.claude/skills"
   policy="$HOME/.config/conflux/policy.json"
   if [ ! -e "$policy" ] && [ ! -L "$policy" ]; then
-    (set -C; sed 's/"example"/"default"/g' "$root/policy.json" > "$policy")
+    temporary=$(mktemp "$policy.XXXXXX")
+    trap 'rm -f "$temporary"' EXIT
+    sed 's/"example"/"default"/g' "$root/policy.json" > "$temporary"
+    "$python" -I -c 'import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from conflux_policy import load_routes
+source, target = map(Path, sys.argv[2:])
+if not load_routes(source):
+    raise ValueError("empty policy")
+try:
+    os.link(source, target)
+except FileExistsError:
+    pass' "$root" "$temporary" "$policy"
   fi
   # Link whole directories so existing installs pick up new references on upgrade.
   manage_links install_link

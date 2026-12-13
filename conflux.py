@@ -15,39 +15,9 @@ from conflux_wait import wait
 from conflux_token_gate import token_gate, windows_sources, add_source_arguments
 
 
-ROUTE_KEY = ("agent", "profile", "model")
-ROUTE_FIELDS = {*ROUTE_KEY, "billing", "keep_open_default"}
-BILLING = ("subscription", "low_cost", "paid")
-BLOCKED = {"--agent", "--profile", "--model", "--cwd"}
+from conflux_policy import ROUTE_KEY, load_routes
 
-
-def unique_fields(pairs):
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("duplicate JSON field")
-    return fields
-
-
-def load_routes(path):
-    policy = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
-    if not isinstance(policy, dict) or set(policy) != {"routes"} or not isinstance(policy["routes"], list):
-        raise ValueError("policy must contain only a routes list")
-    routes = {}
-    for route in policy["routes"]:
-        if (
-            not isinstance(route, dict)
-            or set(route) != ROUTE_FIELDS
-            or any(not isinstance(route[field], str) or not route[field].strip()
-                   for field in ROUTE_KEY)
-            or route["billing"] not in BILLING
-            or not isinstance(route["keep_open_default"], bool)
-        ):
-            raise ValueError("invalid policy route")
-        key = tuple(route[field] for field in ROUTE_KEY)
-        if key in routes:
-            raise ValueError("duplicate policy route")
-        routes[key] = route
-    return routes
+BLOCKED = {"--agent", "--profile", "--model", "--cwd", "--run", "--node", "--epoch", "--version", "--owner", "--task-id", "--dispatch-id", "--preferences", "--billing", "--paid", "--route"}
 
 
 def append_receipt(path, output, now, route):
@@ -154,7 +124,10 @@ def main(argv):
         argv = argv[1:]
     ledger = user_path("CONFLUX_LEDGER", ".local/state/conflux/ledger.jsonl") if windows_wrapper and argv[:1] in (["usage"], ["dispatch"]) else None
     if argv[:1] == ["usage"]:
-        return usage(argv[1:], ledger, windows_wrapper)
+        return usage(argv[1:], ledger, windows_wrapper, load_routes)
+    if argv[:1] == ["v2"]:
+        from conflux_state import main_v2
+        return main_v2(argv[1:])
     if argv[:1] == ["handoff"]: return handoff(argv[1:])
     if argv[:1] == ["wait"]: return wait(argv[1:])
     parser = argparse.ArgumentParser(allow_abbrev=False)
@@ -164,6 +137,7 @@ def main(argv):
         parser.add_argument(f"--{field}", required=True)
     parser.add_argument("--cwd", required=True, type=Path)
     parser.add_argument("--authorize-paid", default="")
+    parser.add_argument("--user-directive", default="")
     parser.add_argument("--orca-bin", default="orca")
     parser.add_argument("--ledger", type=Path, default=ledger)
     parser.add_argument("--now")
@@ -171,7 +145,7 @@ def main(argv):
 
     separator = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:separator])
-    if windows_wrapper: windows_sources(args, strict=True)
+    windows_sources(args, strict=True)
     if args.agent == "antigravity" and args.ledger is None:
         parser.error("antigravity requires --ledger")
     try:
@@ -181,6 +155,20 @@ def main(argv):
     route = routes.get((args.agent, args.profile, args.model))
     if route is None:
         parser.error("unknown policy route")
+    directive = args.user_directive.strip() or (args.authorize_paid.strip() if route["billing"] == "paid" else "")
+    try:
+        from conflux_adapter import load_preferences, check_unfrozen
+        check_unfrozen(args.cwd, user_directive=directive or None)
+        prefs = load_preferences()
+        for rule in (prefs or {}).get("rules", []):
+            if rule["agent"] != args.agent or (args.model != "default" and rule.get("model", args.model) != args.model):
+                continue
+            if rule["tier"] == "disabled" or (rule["tier"] in ("restricted", "avoid") and not directive):
+                parser.error("route blocked by local preferences")
+            if rule.get("requirePaid") and route["billing"] != "paid":
+                parser.error("route requires paid policy")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        parser.error(f"cannot validate dispatch: {error}")
     if route["billing"] == "paid" and not args.authorize_paid.strip():
         parser.error("paid route requires --authorize-paid with a nonblank reason")
     if not args.cwd.is_dir():
@@ -190,7 +178,7 @@ def main(argv):
             parser.error(f"Orca arguments cannot override {flag}")
 
     ledger = args.ledger.resolve() if args.ledger is not None else None
-    if args.agent == "antigravity":
+    if args.agent == "antigravity" and not directive:
         try:
             if not token_gate(args.agy_brain_dir, args.agy_log_dir, args.codex_sessions_dir, utc(args.now), utc, args.now is None)["agy_allowed_next"]:
                 parser.error("antigravity exceeds the 5-hour token gate")

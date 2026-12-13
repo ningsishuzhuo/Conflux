@@ -4,13 +4,14 @@ from datetime import datetime, timedelta, timezone
 
 
 def agy_safety_monitor(log_dirs, now, prune_old, warn=True, strict=False):
+    now = now.replace(tzinfo=now.tzinfo or timezone.utc).astimezone(timezone.utc)
     result = dict.fromkeys(("sir_flash_lite_calls", "stage3_calls",
                             "stage3_trajectory_chars", "rate_limit_429"), 0)
     start = now - timedelta(hours=5)
     prefix = re.compile(r"^[IWEF](\d{2})(\d{2}) (\d{2}:\d{2}:\d{2}\.\d+)\s+(\d+)\s+\S+\] (.*)$")
     event = re.compile(r"LLM Monitor (sir_flash_lite|severe_internal_risks_agy|sonar): (.*)")
     for directory in dict.fromkeys(p.resolve() for p in log_dirs):
-        for path in directory.glob("acp-server-*.log"):
+        for path in directory.rglob("acp-server-*.log"):
             name = re.match(r"acp-server-(\d{4})(\d{2})(\d{2})_", path.name)
             if not name:
                 continue
@@ -36,7 +37,7 @@ def agy_safety_monitor(log_dirs, now, prune_old, warn=True, strict=False):
                     month, day, clock, thread, message = match.groups()
                     line_year = year + (1 if file_month == 12 and month == "01" else -1 if file_month == 1 and month == "12" else 0)
                     try:
-                        stamp = datetime.strptime(f"{line_year:04d}{month}{day} {clock}", "%Y%m%d %H:%M:%S.%f").astimezone(timezone.utc)
+                        stamp = datetime.strptime(f"{line_year:04d}{month}{day} {clock}", "%Y%m%d %H:%M:%S.%f").replace(tzinfo=timezone.utc)
                     except ValueError:
                         if strict:
                             raise ValueError("invalid AGY log timestamp")
@@ -70,6 +71,7 @@ def agy_safety_monitor(log_dirs, now, prune_old, warn=True, strict=False):
 
 
 def agy_coordinator(brain_dirs, now, prune_old, strict=False):
+    now = now.replace(tzinfo=now.tzinfo or timezone.utc).astimezone(timezone.utc)
     start = now - timedelta(hours=5)
     fields = ("input_tokens", "cache_read_tokens", "output_tokens")
     result = dict.fromkeys(("sessions", "turns", *fields, "total_tokens",

@@ -11,12 +11,20 @@ from test_dispatch import fake_orca
 CLI = Path(__file__).resolve().parents[1] / 'conflux.py'
 NOW = '2026-11-26T10:00:00Z'
 
+def add_zero_agy_sample(brain):
+    transcript = brain / 'fixture/.system_generated/logs/transcript.jsonl'
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    transcript.write_text(json.dumps(dict(type='PLANNER_RESPONSE', created_at=NOW,
+                                          input_tokens=0, output_tokens=0)), encoding='utf-8')
+
+
 class TokenGateTests(unittest.TestCase):
     def test_gate_uses_non_cached_tokens(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             for name in ('brain', 'logs', 'sessions'):
                 (root / name).mkdir()
+            add_zero_agy_sample(root / 'brain')
             (root / 'sessions' / 'session.jsonl').write_text(json.dumps({
                 'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {
                     'total_token_usage': {'input_tokens': 100, 'cached_input_tokens': 60,
@@ -128,7 +136,7 @@ class TokenGateTests(unittest.TestCase):
             ]
             for clock, lines, expected in cases:
                 with self.subTest(clock=clock, lines=lines):
-                    stamp = (now - timedelta(hours=6 if clock == '04:00:00' else 1)).astimezone()
+                    stamp = now - timedelta(hours=6 if clock == '04:00:00' else 1)
                     log.write_text(f"I{stamp:%m%d %H:%M:%S}.000000 1 file.go:1] event\n{lines}\n", encoding="utf-8")
                     if expected is None:
                         with self.assertRaises(ValueError):
@@ -146,6 +154,7 @@ class TokenGateTests(unittest.TestCase):
             brain, logs, sessions = (root / name for name in ('brain', 'logs', 'sessions'))
             for path in (brain, logs, sessions):
                 path.mkdir()
+            add_zero_agy_sample(brain)
             for index, count in enumerate((30, 40)):
                 events = [dict(timestamp=NOW, payload=dict(type='token_count', info=None)),
                           dict(timestamp=NOW, payload=dict(type='token_count', info={
@@ -173,6 +182,7 @@ class TokenGateTests(unittest.TestCase):
             root = Path(temp)
             brain, logs, sessions = (root / name for name in ('brain', 'logs', 'sessions'))
             for path in (brain, logs, sessions): path.mkdir()
+            add_zero_agy_sample(brain)
             (sessions / 'one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 10, 'output_tokens': 0}}}}), encoding="utf-8")
             scratch = brain / 'a/scratch/node_modules'
             scratch.parent.mkdir(parents=True)
@@ -223,6 +233,7 @@ class TokenGateTests(unittest.TestCase):
             root = Path(temp)
             brain, logs, sessions = (root / name for name in ('brain', 'logs', 'sessions'))
             for path in (brain, logs, sessions): path.mkdir()
+            add_zero_agy_sample(brain)
             (sessions / 'one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 10, 'output_tokens': 0}}}}), encoding="utf-8")
             now = datetime(2026, 11, 26, 10, tzinfo=timezone.utc)
             self.assertTrue(token_gate([brain], [logs], sessions, now, utc)['agy_allowed_next'])
@@ -253,6 +264,7 @@ class TokenGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             for name in ('brain', 'logs', 'sessions'): (root / name).mkdir()
+            add_zero_agy_sample(root / 'brain')
             (root / 'sessions/one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 10, 'output_tokens': 0}}}}), encoding="utf-8")
             log = root / 'logs/acp-server-20261126_090000-1.log'
             args = [sys.executable, str(CLI), 'usage', '--ledger', str(root / 'ledger'), '--now', NOW,

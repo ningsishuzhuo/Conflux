@@ -10,6 +10,8 @@
 
 - [ ] 核对 79999 / 80000 的 `compact_suggested` 和 119999 / 120000 的 `handoff_recommended` 边界，并在临时 HOME 安装后用 `--check` 核对九条软链。
 
+DSH 的安全帮助入口使用 `dsh --profile headless --help`。
+
 ## Orca 升级回归（手工）
 
 以本机 Orca CLI 帮助为对照，在隔离测试 Run 记录客户端版本、命令和观测结果。该清单与 `unittest` 独立。Claude 的当轮明确点名视为本次付费授权，主动提议或意图模糊时走 gate。

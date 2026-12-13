@@ -88,8 +88,15 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.final.read_bytes(), NOTE)
         self.assertEqual(list(self.directory.iterdir()), [self.final])
 
+    def test_crlf_normalized(self):
+        crlf = NOTE.replace(b"\n", b"\r\n")
+        self.assertEqual(self.handoff("publish", crlf), 0)
+        self.assertEqual(self.final.read_bytes(), NOTE)
+        self.assertEqual(self.handoff("verify", crlf), 0)
+        self.assertEqual(self.handoff("publish", NOTE), 10)
+
     def test_invalid_input(self):
-        invalid = [NOTE.replace(b"# ", b"## "), NOTE.replace(b"\n", b"\r\n"),
+        invalid = [NOTE.replace(b"# ", b"## "), NOTE.replace(b"\n", b"\r"),
                    NOTE.split(b"Next:")[0], NOTE[:-1], NOTE + b"\n",
                    NOTE.replace(b"Next: n", b"Next: "), b"\xff" + NOTE]
         invalid.extend(NOTE.replace(b"case-1", name)
@@ -137,7 +144,7 @@ class HandoffTests(unittest.TestCase):
 
     def test_invalid_input_diagnostics(self):
         cases = (
-            (NOTE.replace(b"\n", b"\r\n"), b"CRLF"),
+            (NOTE.replace(b"\n", b"\r"), b"bare CR"),
             (NOTE.split(b"Next:")[0], b"got 5"),
             (NOTE + b"extra\n", b"got 7"),
             (NOTE[:-1], b"without a final LF"),
