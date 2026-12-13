@@ -36,7 +36,7 @@ class S1aTests(unittest.TestCase):
             seed_legacy(self, **kw)
             op, payload = "status", self.key | {"run": kw.get("run", self.key["run"])}
         p = subprocess.run([sys.executable, str(ROOT / "conflux.py"), "v2", op],
-                           input=json.dumps(payload), text=True, capture_output=True,
+                           input=json.dumps(payload), text=True, capture_output=True, encoding="utf-8",
                            cwd=str(cwd or ROOT), env=self.env(env_extra))
         self.assertEqual(p.returncode, 2 if bad else 0, p.stderr)
         if expect_code:
@@ -47,7 +47,7 @@ class S1aTests(unittest.TestCase):
     def raw(self, op, payload, env_extra=None):
         return subprocess.run([sys.executable, str(ROOT / "conflux.py"), "v2", op],
                               input=payload if isinstance(payload, str) else json.dumps(payload),
-                              text=True, capture_output=True, cwd=str(ROOT), env=self.env(env_extra))
+                              text=True, capture_output=True, encoding="utf-8", cwd=str(ROOT), env=self.env(env_extra))
 
     def status(self, **kw):
         return self.cli("status", run=self.key["run"], **kw)
@@ -166,7 +166,7 @@ print(json.dumps(dict(result=dict(dispatchId='live'+str(len(p.read_text().splitl
         self.cli("freeze", **self.freeze)
         proc = subprocess.Popen([sys.executable, str(ROOT / "conflux.py"), "v2", "dispatch"],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, cwd=str(ROOT), env=self.env())
+                                text=True, encoding="utf-8", cwd=str(ROOT), env=self.env())
         try:
             proc.stdin.write(json.dumps(self.key | self.write | q))
             proc.stdin.close()
@@ -248,7 +248,7 @@ print(json.dumps(dict(result=dict(dispatchId='live'+str(len(p.read_text().splitl
             dict(agent="antigravity", profile="default", model="example", billing="subscription", keep_open_default=False),
         ]}))
         from test_dispatch import fake_orca
-        fake_orca(self.home / "orca", "import sys,json\nprint(json.dumps({'dispatchId':'d1'}))\n")
+        self.orca_bin = fake_orca(self.home / "orca", "import sys,json\nprint(json.dumps({'dispatchId':'d1'}))\n")
         prefs = self.home / ".config/conflux/preferences.json"
         prefs.parent.mkdir(parents=True, exist_ok=True)
         return policy, prefs
@@ -256,9 +256,9 @@ print(json.dumps(dict(result=dict(dispatchId='live'+str(len(p.read_text().splitl
     def _unfrozen_dispatch(self, policy, agent="codex", options=(), cwd=None):
         return subprocess.run([sys.executable, str(ROOT / "conflux.py"), "dispatch", "--policy", str(policy),
                                "--agent", agent, "--profile", "default", "--model", "example",
-                               "--cwd", str(cwd or self.home), "--orca-bin", str(self.home / "orca"),
+                               "--cwd", str(cwd or self.home), "--orca-bin", str(self.orca_bin),
                                "--ledger", str(self.home / "ledger.jsonl"), *options, "--", "--json"],
-                              capture_output=True, text=True, cwd=str(ROOT), env=self.env())
+                              capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT), env=self.env())
 
     def test_a5_unfrozen_directive_bypasses_avoid_restricted_frozen_and_corrupt_but_not_disabled(self):
         policy, prefs = self._unfrozen_env()

@@ -1,6 +1,7 @@
 """Orca model catalog discovery, local TTL cache and exact policy intersection."""
 import json
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -98,7 +99,7 @@ def discover_catalog(agents, environment="local", cache_path=None, ttl=None, ref
         if not refresh and not (isinstance(cached, dict) and cached.get("stale")) and is_entry_fresh(cached, agent=agent, now=now, ttl=ttl_sec)[0]:
             result[agent] = cached
             continue
-        cmd = [orca_bin, "agent", "models", "--agent", agent, "--environment", environment, "--json"]
+        cmd = [shutil.which(orca_bin) or orca_bin, "agent", "models", "--agent", agent, "--environment", environment, "--json"]
         try:
             proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
             if proc.returncode == 0:

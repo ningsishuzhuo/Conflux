@@ -134,7 +134,7 @@ class InstallTests(unittest.TestCase):
 
         for kind in ("missing", "drifted", "directory", "broken"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as home, \
-                    patch.dict(self.env, HOME=home):
+                    patch.dict(self.env, HOME=home, USERPROFILE=home):
                 installed = self.run_install()
                 self.assertEqual(installed.returncode, 0, installed.stderr)
                 path = Path(home) / ".gemini/skills/conflux-dispatch"
@@ -191,6 +191,7 @@ class InstallTests(unittest.TestCase):
             for kind in ('file', 'link'):
                 with self.subTest(relative=relative, kind=kind), tempfile.TemporaryDirectory() as tmp:
                     self.env['HOME'] = tmp
+                    self.env['USERPROFILE'] = tmp
                     path = Path(tmp) / relative
                     path.parent.mkdir(parents=True)
                     if kind == 'file':

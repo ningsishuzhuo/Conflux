@@ -34,8 +34,8 @@ class RunTest(unittest.TestCase):
             seed_legacy(self, **kw)
             op, kw = "status", {"run": kw.get("run", self.key["run"])}
         p = subprocess.run([sys.executable, "conflux.py", "v2", op],
-                           input=json.dumps(self.key | kw), text=True, capture_output=True,
-                           env=dict(os.environ, HOME=str(self.home), PATH=str(self.home)+os.pathsep+os.environ["PATH"], CONFLUX_POLICY=str(Path("policy.json").resolve()), CONFLUX_LEDGER=str(self.home/"ledger.jsonl")))
+                           input=json.dumps(self.key | kw), text=True, capture_output=True, encoding="utf-8",
+                           env=dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), PATH=str(self.home)+os.pathsep+os.environ["PATH"], CONFLUX_POLICY=str(Path("policy.json").resolve()), CONFLUX_LEDGER=str(self.home/"ledger.jsonl")))
         self.assertEqual(p.returncode, 2 if bad else 0, p.stderr)
         return p.stdout if op in ("progress", "handoff") or bad else json.loads(p.stdout)
 
@@ -175,7 +175,7 @@ print(json.dumps(dict(result=dict(dispatchId='live'+str(len(p.read_text().splitl
             q = self.key | self.write | dict(run=run, node="a", action="make", attempt=run,
                 target=run, pool="shared", reserve=5, balance=8, closing=1, expires=4000000000, authorized=True)
             return subprocess.run([sys.executable,"conflux.py","v2","intent"],input=json.dumps(q),
-                text=True,capture_output=True,env=dict(os.environ,HOME=str(self.home))).returncode
+                text=True,capture_output=True,encoding="utf-8",env=dict(os.environ,HOME=str(self.home),USERPROFILE=str(self.home))).returncode
         with ThreadPoolExecutor(2) as workers:
             self.assertEqual(sorted(workers.map(attempt,["r","s"])), [0,2])
         del self.key["run"]
@@ -333,13 +333,13 @@ print(json.dumps(dict(result=dict(dispatchId='live'+str(len(p.read_text().splitl
         import re
         self.routing()
         root = Path(__file__).resolve().parents[1]
-        section = (root/"docs/cli-contract.md").read_text().split("### 自动派单示例")[1]
+        section = (root/"docs/cli-contract.md").read_text(encoding="utf-8").split("### 自动派单示例")[1]
         freeze,key,request = [json.loads(v) for v in re.findall(r'```json\n(.*?)\n```',section,re.S)[:3]]
         request.update(spec=str(self.spec))
         request["pools"]["weekly"]["expires"] = 4000000000
         config = self.home/".config/conflux"
         config.mkdir(parents=True)
-        (config/"policy.json").write_text((root/"policy.json").read_text().replace('"example"','"default"'))
+        (config/"policy.json").write_text((root/"policy.json").read_text(encoding="utf-8").replace('"example"','"default"'), encoding="utf-8")
         env = dict(os.environ, HOME=str(self.home),USERPROFILE=str(self.home),
                    PATH=str(self.home)+os.pathsep+os.environ["PATH"],
                    CONFLUX_POLICY=str(config/"policy.json"),
@@ -348,7 +348,7 @@ print(json.dumps(dict(result=dict(dispatchId='live'+str(len(p.read_text().splitl
         wrapper = root/"bin"/("conflux.cmd" if os.name=="nt" else "conflux")
         for op, payload in (("freeze",freeze),("dispatch",request),("progress",key)):
             p = subprocess.run([str(wrapper),"v2",op],input=json.dumps(payload),env=env,
-                               capture_output=True,text=True)
+                               capture_output=True,text=True,encoding="utf-8")
             self.assertEqual(p.returncode,0,p.stderr)
         self.assertIn("codex",p.stdout)
         self.assertNotIn("--model",json.loads(self.calls.read_text()))
@@ -409,8 +409,8 @@ print(json.dumps(dict(result=dict(dispatchId='live'+str(len(p.read_text().splitl
         elsewhere = self.home/"other workspace"
         elsewhere.mkdir()
         p = subprocess.run([sys.executable,str(Path("conflux.py").resolve()),"v2","dispatch"],
-                           input=json.dumps(self.key | self.write | q),text=True,capture_output=True,
-                           cwd=elsewhere,env=dict(os.environ, HOME=str(self.home),
+                           input=json.dumps(self.key | self.write | q),text=True,capture_output=True,encoding="utf-8",
+                           cwd=elsewhere,env=dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home),
                            PATH=str(self.home)+os.pathsep+os.environ["PATH"],
                            CONFLUX_POLICY=str(Path("policy.json").resolve()),
                            CONFLUX_LEDGER=str(self.home/"ledger.jsonl")))
@@ -454,3 +454,102 @@ print(json.dumps(dict(result=dict(dispatchId='live'+str(len(p.read_text().splitl
         self.assertEqual(len(commands),2)
         for cmd in commands:
             self.assertEqual(cmd[cmd.index("--worktree")+1],"path:"+str(Path.cwd().resolve()))
+
+
+class WindowsCiRegressionTests(unittest.TestCase):
+    def test_exclusive_lock_yields_locked_handle_and_releases_on_error(self):
+        import threading, time
+        from conflux_handoff import exclusive_lock
+        with tempfile.TemporaryDirectory() as directory:
+            lock = Path(directory) / "lock"
+            seen, held, release = {}, threading.Event(), threading.Event()
+            def holder():
+                try:
+                    with exclusive_lock(lock) as guard:
+                        seen["guard"] = guard is not None
+                        seen["end"] = guard.seek(0, 2)
+                        guard.write(b"initialized")
+                        guard.flush()
+                        held.set()
+                        release.wait(10)
+                except BaseException as error:  # surfaced in the main thread below
+                    seen["error"] = error
+                    held.set()
+            worker = threading.Thread(target=holder, daemon=True)
+            worker.start()
+            self.assertTrue(held.wait(10))
+            self.assertEqual(seen, {"guard": True, "end": 0})
+            acquired = threading.Event()
+            def contender():
+                with exclusive_lock(lock):
+                    acquired.set()
+            waiting = threading.Thread(target=contender, daemon=True)
+            waiting.start()
+            time.sleep(0.3)
+            self.assertFalse(acquired.is_set())
+            release.set()
+            worker.join(10)
+            self.assertTrue(acquired.wait(10))
+            waiting.join(10)
+            with self.assertRaises(RuntimeError):
+                with exclusive_lock(lock):
+                    raise RuntimeError("boom")
+            done, content = threading.Event(), {}
+            def reacquire():
+                try:
+                    with exclusive_lock(lock) as guard:
+                        guard.seek(0)
+                        content["data"] = guard.read()
+                except BaseException as error:
+                    content["error"] = error
+                finally:
+                    done.set()
+            threading.Thread(target=reacquire, daemon=True).start()
+            self.assertTrue(done.wait(10))
+            self.assertEqual(content, {"data": b"initialized"})
+
+    def test_orca_cmd_resolution_uses_path_lookup(self):
+        import shutil
+        from unittest.mock import patch
+        import conflux_catalog, conflux_routing
+        from test_dispatch import fake_orca
+        with tempfile.TemporaryDirectory() as directory:
+            bindir = Path(directory)
+            wrapper = fake_orca(bindir / "orca", "import sys\nprint('{}')\n")
+            calls = []
+            def fake_run(cmd, **kw):
+                calls.append(cmd)
+                payload = {"ok": True, "result": {"agent": "codex", "origin": "probe", "models": []}}
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload).encode("utf-8"), stderr=b"")
+            with patch.dict(os.environ, {"PATH": str(bindir) + os.pathsep + os.environ.get("PATH", "")}):
+                resolved = shutil.which("orca") or "orca"
+                self.assertEqual(Path(resolved).resolve(), wrapper.resolve())
+                with patch.object(conflux_routing.subprocess, "run", fake_run):
+                    conflux_routing.local_metadata("terminal", "show")
+                self.assertEqual(calls[-1][0], resolved)
+                with patch.object(conflux_catalog.subprocess, "run", fake_run):
+                    found = conflux_catalog.discover_catalog(
+                        ["codex"], cache_path=bindir / "cache.json", refresh=True, orca_bin="orca")
+                self.assertEqual(calls[-1][0], resolved)
+                self.assertEqual(found["codex"]["status"], "ok")
+
+    def test_main_v2_escapes_non_ascii_and_tolerates_streams_without_reconfigure(self):
+        import io
+        from unittest.mock import patch
+        from conflux_state import main_v2
+        class FakeStdout(io.StringIO):
+            def __init__(self):
+                super().__init__()
+                self.reconfigured = None
+            def reconfigure(self, **kwargs):
+                self.reconfigured = kwargs
+        out, err = FakeStdout(), io.StringIO()  # StringIO has no reconfigure
+        payload = {"base": {"version": 1, "rules": [{"agent": "codex", "domains": ["中文"]}]},
+                   "override": {"version": 1, "rules": []}}
+        with patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
+             patch.object(sys, "stdout", out), patch.object(sys, "stderr", err):
+            self.assertEqual(main_v2(["merge-prefs"]), 0)
+        text = out.getvalue()
+        self.assertTrue(text.isascii(), text)
+        self.assertEqual(json.loads(text)["rules"][0]["domains"], ["中文"])
+        self.assertEqual(out.reconfigured, {"encoding": "utf-8", "errors": "replace"})

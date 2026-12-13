@@ -93,6 +93,7 @@ print(json.dumps(out))
             input=json.dumps(self.key | kw),
             text=True,
             capture_output=True,
+            encoding="utf-8",
             env=self._env(env_extra),
         )
         self.assertEqual(p.returncode, 2 if bad else 0, p.stderr)

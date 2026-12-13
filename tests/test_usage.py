@@ -80,6 +80,7 @@ sys.exit(int(sys.argv[8]))
         default.parent.mkdir(parents=True)
         default.write_text(self.policy.read_text())
         self.env["HOME"] = str(self.root)
+        self.env["USERPROFILE"] = str(self.root)
         self.assertEqual(self.usage("--preflight")["policy_routes"], expected)
         alternate = [{**expected[0], "model": "alternate"}]
         default.write_text(json.dumps({"routes": alternate}))

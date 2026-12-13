@@ -213,7 +213,7 @@ def execute(op, q):
     require(root.resolve(strict=True) == root and not path.is_symlink() and not lock.is_symlink())
     require(op == "freeze" or lock.exists())
     from conflux_perf import perf_lock
-    with exclusive_lock(lock), perf_lock(root), lock.open("a+b") as guard:
+    with exclusive_lock(lock) as guard, perf_lock(root):
         require(path.exists() or guard.seek(0, 2) == 0)
         runs = {}
         if path.exists():
@@ -307,7 +307,7 @@ def execute(op, q):
         launch_exc = exc
         print("Dispatch unresolved. Check status and reconcile Orca before retry.", file=sys.stderr)
     # Phase 3: short locked re-entry, locating the in-flight attempt by ID.
-    with exclusive_lock(lock), perf_lock(root), lock.open("a+b") as guard2:
+    with exclusive_lock(lock) as guard2, perf_lock(root):
         try:
             envelope = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
             runs = envelope["data"]
@@ -379,7 +379,18 @@ def host_diagnostics(ledger=None):
                               warning="继承父会话权限，不能仅凭 agent 名推断只读或全权限"))
 
 
+def _utf8_streams():
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main_v2(argv):
+    _utf8_streams()
     parser = argparse.ArgumentParser(prog="conflux v2")
     parser.add_argument("op")
     parser.add_argument("--input", "-f", type=Path)
@@ -457,7 +468,7 @@ def main_v2(argv):
             result = execute("dispatch", request)
         else:
             result = execute(op, q)
-        print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False))
+        print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=True))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError) as error:
         parser.error(f"reason={reason(error)}")
     return 0

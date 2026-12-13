@@ -19,9 +19,9 @@ def exclusive_lock(path):
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            yield
+            yield lock
         finally:
-            if os.name == "nt": msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            if os.name == "nt": lock.seek(0); msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 HANDOFF_FORMAT = "Expected six nonempty UTF-8 handoff lines, each ending in LF:\n# <Title>\nID: <id>\nRun: <run>\nTask: <task>\nDispatch: <dispatch>\nNext: <next>"

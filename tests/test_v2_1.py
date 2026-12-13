@@ -208,7 +208,7 @@ print(json.dumps(out))
 """)
 
     def env(self, extra=None):
-        e = dict(os.environ, HOME=str(self.home),
+        e = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home),
                  PATH=str(self.home) + os.pathsep + os.environ["PATH"],
                  CONFLUX_POLICY=str(self.policy_path),
                  CONFLUX_LEDGER=str(self.home / "ledger.jsonl"),
@@ -223,7 +223,7 @@ print(json.dumps(out))
             seed_legacy(self, **kw)
             op, kw = "status", {"run": kw.get("run", self.key["run"])}
         p = subprocess.run([sys.executable, str(ROOT / "conflux.py"), "v2", op],
-                           input=json.dumps(self.key | kw), text=True, capture_output=True,
+                           input=json.dumps(self.key | kw), text=True, capture_output=True, encoding="utf-8",
                            env=self.env(env_extra))
         self.assertEqual(p.returncode, 2 if bad else 0, p.stderr)
         return p.stdout if op in ("progress", "handoff") or bad else json.loads(p.stdout)
@@ -663,7 +663,7 @@ print(json.dumps(out))
             [sys.executable, str(ROOT / "conflux.py"), "usage",
              "--ledger", str(self.home / "ledger.jsonl"),
              "--preflight", "--policy", str(self.policy_path)],
-            text=True, capture_output=True, env=self.env(),
+            text=True, capture_output=True, encoding="utf-8", env=self.env(),
         )
         self.assertEqual(p.returncode, 0, p.stderr)
         data = json.loads(p.stdout)
@@ -678,7 +678,7 @@ print(json.dumps(out))
             [sys.executable, str(ROOT / "conflux.py"), "usage",
              "--ledger", str(self.home / "ledger.jsonl"),
              "--preflight", "--policy", str(self.policy_path)],
-            text=True, capture_output=True, env=self.env(),
+            text=True, capture_output=True, encoding="utf-8", env=self.env(),
         )
         self.assertEqual(p2.returncode, 0, p2.stderr)
         self.assertEqual(len(self.model_calls.read_text().splitlines()), first_count)

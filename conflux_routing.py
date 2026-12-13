@@ -1,5 +1,5 @@
 """Local eligibility, reservation planning and Orca dispatch."""
-import json, math, os, statistics, subprocess, time
+import json, math, os, shutil, statistics, subprocess, time
 from uuid import uuid4
 from argparse import Namespace
 from pathlib import Path
@@ -674,7 +674,7 @@ def candidates_for(q, card, policy, catalog_cache=None, prefs=None, now=None):
 
 def local_metadata(*args):
     try:
-        result = subprocess.run(["orca", *args, "--environment", "local", "--json"],
+        result = subprocess.run([shutil.which("orca") or "orca", *args, "--environment", "local", "--json"],
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
     except subprocess.TimeoutExpired as exc:
         raise ValueError("unverified parent") from exc
@@ -1190,7 +1190,7 @@ def launch(q):
     route = plan["route"]
     require(fingerprint(q["spec"]) == plan["specHash"])
     require(q["expires"] > time.time())
-    cmd = ["orca", "orchestration", "worker-start", "--agent", route["agent"]]
+    cmd = [shutil.which("orca") or "orca", "orchestration", "worker-start", "--agent", route["agent"]]
     if route["model"] != "default":
         cmd += ["--model", route["model"]]
     if plan.get("effort"):

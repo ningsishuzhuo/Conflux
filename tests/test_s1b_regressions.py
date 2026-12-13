@@ -263,7 +263,7 @@ print(json.dumps(out))
             seed_legacy(self, **kw)
             op, kw = "status", {"run": kw.get("run", self.key["run"])}
         p = subprocess.run([sys.executable, str(ROOT / "conflux.py"), "v2", op],
-                           input=json.dumps(self.key | kw), text=True, capture_output=True,
+                           input=json.dumps(self.key | kw), text=True, capture_output=True, encoding="utf-8",
                            cwd=str(ROOT), env=self._env(env_extra))
         self.assertEqual(p.returncode, 2 if bad else 0, p.stderr)
         return p.stdout if (op in ("progress", "handoff") or bad) else json.loads(p.stdout)

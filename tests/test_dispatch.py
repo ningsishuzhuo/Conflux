@@ -65,7 +65,7 @@ class DispatchTests(unittest.TestCase):
              "--agent", agent, "--profile", "default", "--model", model,
              "--cwd", str(cwd or self.root), "--orca-bin", str(self.stub),
              *options, "--", *native],
-            capture_output=True, text=True, env=dict(os.environ, HOME=str(self.root.resolve())),
+            capture_output=True, text=True, env=dict(os.environ, HOME=str(self.root.resolve()), USERPROFILE=str(self.root.resolve())),
         )
 
     def assert_called(self, agent, *native):
@@ -171,7 +171,7 @@ class DispatchTests(unittest.TestCase):
         command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
                    "--agent", "codex", "--profile", "default", "--model", "example",
                    "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
-        with subprocess.Popen(command, env=dict(os.environ, HOME=str(self.root.resolve())),
+        with subprocess.Popen(command, env=dict(os.environ, HOME=str(self.root.resolve()), USERPROFILE=str(self.root.resolve())),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             try:
                 with selectors.DefaultSelector() as selector:
@@ -198,7 +198,7 @@ class DispatchTests(unittest.TestCase):
         command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
                    "--agent", "codex", "--profile", "default", "--model", "example",
                    "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
-        with subprocess.Popen(command, env=dict(os.environ, HOME=str(self.root.resolve())),
+        with subprocess.Popen(command, env=dict(os.environ, HOME=str(self.root.resolve()), USERPROFILE=str(self.root.resolve())),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             child_pid = None
             try:
@@ -246,7 +246,7 @@ class DispatchTests(unittest.TestCase):
         command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
                    "--agent", "codex", "--profile", "default", "--model", "example",
                    "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
-        with subprocess.Popen(command, env=dict(os.environ, HOME=str(self.root.resolve())),
+        with subprocess.Popen(command, env=dict(os.environ, HOME=str(self.root.resolve()), USERPROFILE=str(self.root.resolve())),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             blocked, other = (process.stdout, process.stderr) if saturated_fd == 1 else (process.stderr, process.stdout)
             try:
@@ -283,7 +283,7 @@ class DispatchTests(unittest.TestCase):
         command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
                    "--agent", "codex", "--profile", "default", "--model", "example",
                    "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
-        with subprocess.Popen(command, env=dict(os.environ, HOME=str(self.root.resolve())),
+        with subprocess.Popen(command, env=dict(os.environ, HOME=str(self.root.resolve()), USERPROFILE=str(self.root.resolve())),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             process.stdout.close()
             try:
@@ -311,7 +311,7 @@ class DispatchTests(unittest.TestCase):
                        contract="secret", nodes={"a": card}, next="review", title="demo",
                        budget={"x": 1}, decisions=["no publish"])
         subprocess.run([sys.executable, str(CLI), "v2", "freeze"], cwd=self.root,
-                       env=dict(os.environ, HOME=str(self.root.resolve())), input=json.dumps(request),
+                       env=dict(os.environ, HOME=str(self.root.resolve()), USERPROFILE=str(self.root.resolve())), input=json.dumps(request),
                        text=True, capture_output=True, check=True)
         path = self.root / ".local/state/conflux/v2/runs.json"
         before = path.read_bytes()
