@@ -3,9 +3,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from conflux_policy import preflight; from conflux_catalog import preflight_info
-from conflux_safety_monitor import agy_coordinator, agy_safety_monitor
-from conflux_token_gate import token_gate, windows_sources
+from conflux_policy import preflight; from conflux_catalog import preflight_info; from conflux_safety_monitor import agy_coordinator, agy_safety_monitor; from conflux_token_gate import token_gate, windows_sources
 
 
 DATA_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError)
@@ -86,8 +84,7 @@ def observation(result, key, function, *args):
     try:
         value = function(*args)
     except OSError:
-        result.update(agy_non_cache_tokens=None, codex_non_cache_tokens=None, rate_limit_429=None, agy_allowed_next=False, token_gate_status="unavailable")
-        value = None
+        result.update(agy_non_cache_tokens=None, codex_non_cache_tokens=None, rate_limit_429=None, agy_allowed_next=False, token_gate_status="unavailable"); value = None
     result[key] = value
     return value
 
@@ -105,55 +102,66 @@ def usage(argv, ledger=None, windows_wrapper=False, policy_loader=None):
     parser.add_argument("--codex-jsonl", action="append", type=Path, default=[])
     parser.add_argument("--agy-brain-dir", action="append", type=Path, default=[])
     parser.add_argument("--agy-log-dir", action="append", type=Path, default=[])
-    parser.add_argument("--preflight", action="store_true"); parser.add_argument("--policy", type=Path)
-    parser.add_argument("--now")
-    parser.add_argument("--session")
+    parser.add_argument("--preflight", action="store_true"); parser.add_argument("--policy", type=Path); parser.add_argument("--with-unlisted", action="store_true")
+    parser.add_argument("--debug-sources", action="store_true"); parser.add_argument("--now"); parser.add_argument("--session")
     args = parser.parse_args(argv)
     if args.preflight: routes = preflight(parser, args, policy_loader)
-    if windows_wrapper: windows_sources(args, strict=True)
-    if args.session is not None and not args.session.strip():
-        parser.error("--session must not be blank")
+    # Default AGY/Codex directories are discovered in-process (explicit
+    # --agy-brain-dir/--agy-log-dir/--codex-sessions-dir always win); the
+    # POSIX wrapper no longer enumerates them in a pre-subprocess.
+    windows_sources(args, strict=True)
+    if args.session is not None and not args.session.strip(): parser.error("--session must not be blank")
     try:
         now = utc(args.now)
         result = window(args.ledger, now)
         if args.preflight:
             from conflux_state import host_diagnostics
-            result.update(preflight_info(routes), **host_diagnostics(args.ledger))
+            result.update(preflight_info(routes, with_unlisted=args.with_unlisted), **host_diagnostics(args.ledger))
         try:
             friction_file = Path(os.environ.get("CONFLUX_FRICTION_FILE", str(Path.home() / ".local/state/conflux/friction.md")))
             with friction_file.open(encoding="utf-8") as source:
                 pending = sum(bool(line.strip()) and not line.strip().startswith("#") for line in source)
             if pending: result["pending_frictions"] = pending
-        except OSError:
-            pass
+        except OSError: pass
         result.update(agy_non_cache_tokens=None, codex_non_cache_tokens=None, rate_limit_429=None, agy_allowed_next=False)
+        gate_ok = False
         try:
-            result.update(token_gate(args.agy_brain_dir, args.agy_log_dir, args.codex_sessions_dir, now, utc, args.now is None))
+            result.update(token_gate(args.agy_brain_dir, args.agy_log_dir, args.codex_sessions_dir, now, utc, args.now is None,
+                                     debug_sources=args.debug_sources))
+            gate_ok = True
         except DATA_ERRORS:
             result["token_gate_status"] = "unavailable"
-        log_dirs = args.agy_log_dir
-        if windows_wrapper and not log_dirs:
-            override = os.environ.get("CONFLUX_AGY_LOG_DIR")
-            candidates = (map(Path, filter(None, override.split(os.pathsep))) if override else
-                          (Path(os.environ["USERPROFILE"]) / ".gemini" / name / "log"
-                           for name in ("antigravity-cli", "antigravity")))
-            log_dirs = [path for path in candidates if path.is_dir()]
-        if log_dirs: observation(result, "agy_safety_monitor", agy_safety_monitor, log_dirs, now, args.now is None)
-        brain_dirs = args.agy_brain_dir
-        if windows_wrapper and not brain_dirs:
-            override = os.environ.get("CONFLUX_AGY_BRAIN_DIR")
-            candidates = (map(Path, filter(None, override.split(os.pathsep))) if override else
-                          (Path(os.environ["USERPROFILE"]) / ".gemini" / name / "brain"
-                           for name in ("antigravity-cli", "antigravity")))
-            brain_dirs = [path for path in candidates if path.is_dir()]
-        if brain_dirs:
-            observation(result, "agy_coordinator", agy_coordinator, brain_dirs, now, args.now is None)
+        if gate_ok:
+            # Reuse the AGY results token_gate already computed instead of
+            # rescanning both directories. token_gate runs the safety
+            # monitor with warn=False, so reproduce its warning exactly once.
+            if (result.get("agy_safety_monitor") or {}).get("safety_monitor_warning"):
+                print("warning: AGY safety monitor rate limit or repeated Stage 3 calls", file=sys.stderr)
+        else:
+            # Gate unavailable (missing/damaged sources): keep the tolerant
+            # display observations below exactly as before.
+            log_dirs = args.agy_log_dir
+            if windows_wrapper and not log_dirs:
+                override = os.environ.get("CONFLUX_AGY_LOG_DIR")
+                candidates = (map(Path, filter(None, override.split(os.pathsep))) if override else
+                              (Path(os.environ["USERPROFILE"]) / ".gemini" / name / "log"
+                               for name in ("antigravity-cli", "antigravity")))
+                log_dirs = [path for path in candidates if path.is_dir()]
+            if log_dirs: observation(result, "agy_safety_monitor", agy_safety_monitor, log_dirs, now, args.now is None)
+            brain_dirs = args.agy_brain_dir
+            if windows_wrapper and not brain_dirs:
+                override = os.environ.get("CONFLUX_AGY_BRAIN_DIR")
+                candidates = (map(Path, filter(None, override.split(os.pathsep))) if override else
+                              (Path(os.environ["USERPROFILE"]) / ".gemini" / name / "brain"
+                               for name in ("antigravity-cli", "antigravity")))
+                brain_dirs = [path for path in candidates if path.is_dir()]
+            if brain_dirs:
+                observation(result, "agy_coordinator", agy_coordinator, brain_dirs, now, args.now is None)
         if (agy := result.get("agy_coordinator")) is not None:
             context = agy["max_turn_context_tokens"] if args.session is None else agy["session_contexts"].get(args.session, 0)
             if args.session is not None:
                 agy.update(session=args.session, session_context_tokens=context)
-            if context >= 80000:
-                agy["compact_suggested"] = True
+            if context >= 80000: agy["compact_suggested"] = True
             if context >= 120000:
                 agy["handoff_recommended"] = True
                 print("warning: AGY context reached 120000 tokens; handoff recommended", file=sys.stderr)

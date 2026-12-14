@@ -1,7 +1,7 @@
 import re
 import time
 from datetime import datetime, timezone
-from conflux_state import fingerprint, require, line, label
+from conflux_state import fingerprint, require, line, label, _amount_value
 from conflux_routing import (
     attempts, amount, remaining, stage_budget_remaining,
     stage_cap_remaining, actual_pool_id, _attempt_pool_spent, _pool_unit,
@@ -23,6 +23,12 @@ def _record_actual_costs(a, q):
     has_coord = "coordActual" in q and q["coordActual"] is not None
     has_exec = "execActual" in q and q["execActual"] is not None
     has_total = "actual" in q and q["actual"] is not None
+    if has_total:
+        require(_amount_value(q["actual"]), "invalid_field:actual")
+    if has_coord:
+        require(_amount_value(q["coordActual"]), "invalid_field:coordActual")
+    if has_exec:
+        require(_amount_value(q["execActual"]), "invalid_field:execActual")
     coord_a = amount(q["coordActual"]) if has_coord else None
     exec_a = amount(q["execActual"]) if has_exec else None
     total_a = amount(q["actual"]) if has_total else None
@@ -38,6 +44,48 @@ def _record_actual_costs(a, q):
         a["execActual"] = exec_a
     if total_a is not None:
         a["actual"] = total_a
+
+
+def _unlock_mode(node):
+    return node["card"].get("unlock", "accept")
+
+
+def _remote_pr_card(card):
+    if not isinstance(card, dict): return False
+    source = card.get("source") if isinstance(card, dict) else None
+    return (card.get("role") == "review" and card.get("permission") == "read"
+            and isinstance(source, dict) and source.get("kind") == "remote-pr")
+
+
+def _dep_done(s, dep):
+    dep_node = s["nodes"][dep]
+    attempts_list = dep_node.get("attempts") or []
+    latest = attempts_list[-1] if attempts_list else None
+    return bool(latest and latest.get("result") == "done" and not latest.get("invalidated")
+                and dep_node.get("acceptance") not in ("returned", "void"))
+
+
+def _dep_satisfied(s, node, dep):
+    if _unlock_mode(node) == "receipt":
+        return _dep_done(s, dep)
+    return s["nodes"][dep].get("acceptance") in ("passed", "waived")
+
+
+def _require_intent_deps(s, node):
+    for dep in node["card"].get("deps", []):
+        if _unlock_mode(node) == "receipt":
+            require(_dep_done(s, dep), f"dep_not_done:{dep}")
+        else:
+            require(s["nodes"][dep].get("acceptance") in ("passed", "waived"),
+                    f"dep_not_accepted:{dep}")
+
+
+def _require_accept_deps(s, node):
+    if _unlock_mode(node) != "accept":
+        return
+    for dep in node["card"].get("deps", []):
+        require(s["nodes"][dep].get("acceptance") in ("passed", "waived"),
+                f"dep_not_accepted:{dep}")
 
 
 def _invalidate_dependents(s, seeds, changed_scope=None, invalidate_high_risk=False):
@@ -135,8 +183,12 @@ def event(op, s, q, runs):
             plan = q["plan"]["route"]
             require([plan[k] for k in ("agent", "profile", "model")] == node["card"]["route"])
         require(q["authorized"] is True and node["acceptance"] not in ("passed", "waived"))
-        require(all(s["nodes"][k]["acceptance"] in ("passed", "waived") for k in node["card"]["deps"]))
-        a = {k: label(q[k]) for k in ("action", "target", "attempt", "pool")}
+        raw_skips = q.get("untrackFiles") or []
+        require(isinstance(raw_skips, list) and all(isinstance(p, str) for p in raw_skips),
+                "invalid_field:untrackFiles")
+        _require_intent_deps(s, node)
+        a = {k: label(q[k]) for k in ("action", "attempt", "pool")}
+        a["target"] = label(q.get("target"), "invalid_field:target")
         for old in attempts(runs):
             require(old["attempt"] != a["attempt"])
             if old["target"] == a["target"]:
@@ -150,7 +202,8 @@ def event(op, s, q, runs):
             require(False, "inflight_attempt")
         elif history:
             require(history[-1]["result"] == "done" and node["acceptance"] in ("returned", "void"))
-            require(node["card"]["role"] != "operate" and q["reworkConfirmed"] is True)
+            require(node["card"]["role"] != "operate")
+            require(q.get("reworkConfirmed") is True, "rework_not_confirmed")
             rounds = sum(x["result"] == "done" for x in history)
             require(rounds <= 3 and (rounds < 3 or q["fresh"] is True))
         pools = q.get("pools")
@@ -168,11 +221,20 @@ def event(op, s, q, runs):
             pool_view = q
         exec_unit, exec_unit_ok = _pool_unit(pool_view)
         require(exec_unit_ok)
+        exec_unmetered = pool_view.get("unmetered") is True or (
+            isinstance(pools, dict) and isinstance(pools.get(a["pool"]), dict)
+            and pools[a["pool"]].get("unmetered") is True)
+
+        def _pool_free(cfg, unmetered, pool_name):
+            if unmetered:
+                return float("inf")
+            return remaining(pool_name, cfg, runs, pools=pools, s=s, node_name=q["node"])
+
         exec_res = amount(q["reserve"])
         coord_res = amount(q["coordReserve"]) if q.get("coordReserve") is not None else 0.0
         if "plan" in q and isinstance(q["plan"], dict):
             require(0 <= exec_res and 0 < exec_res + coord_res)
-            require(exec_res <= remaining(a["pool"], pool_view, runs, pools=pools, s=s, node_name=q["node"]))
+            require(exec_res <= _pool_free(pool_view, exec_unmetered, a["pool"]))
             stage_free = stage_budget_remaining(s, q["node"], a["pool"], pools=pools, p=pool_view)
             if stage_free is not None:
                 require(exec_res <= stage_free)
@@ -201,8 +263,9 @@ def event(op, s, q, runs):
                         require(exec_unit == coord_unit)
             if is_cross:
                 require(0 <= exec_res and 0 < exec_res + coord_res)
-                require(exec_res <= remaining(a["pool"], pool_view, runs, pools=pools, s=s, node_name=q["node"]))
-                require(coord_res <= remaining(coord_pool, coord_cfg, runs, pools=pools, s=s, node_name=q["node"]))
+                require(exec_res <= _pool_free(pool_view, exec_unmetered, a["pool"]))
+                coord_unmetered = coord_cfg.get("unmetered") is True if isinstance(coord_cfg, dict) else False
+                require(coord_res <= _pool_free(coord_cfg, coord_unmetered, coord_pool))
                 if isinstance(s.get("budget"), dict):
                     require(a["pool"] in s["budget"] and coord_pool in s["budget"])
                     exec_spent = sum(_attempt_pool_spent(x, a["pool"]) for x in attempts({"run": s}))
@@ -219,7 +282,7 @@ def event(op, s, q, runs):
                 if cap_rem is not None:
                     require(exec_res + coord_res <= cap_rem)
             else:
-                require(0 < exec_res <= remaining(a["pool"], pool_view, runs, pools=pools, s=s, node_name=q["node"]))
+                require(0 < exec_res <= _pool_free(pool_view, exec_unmetered, a["pool"]))
                 if isinstance(s.get("budget"), dict):
                     require(a["pool"] in s["budget"])
                     exec_spent = sum(_attempt_pool_spent(x, a["pool"]) for x in attempts({"run": s}))
@@ -244,6 +307,11 @@ def event(op, s, q, runs):
             rec["coordReserve"] = coord_res
         elif "coordReserve" in q and q["coordReserve"] is not None:
             rec["coordReserve"] = coord_res
+        skips = list(raw_skips)
+        if _remote_pr_card(node["card"]):
+            skips = sorted(set(skips) | set(s.get("artifacts") or {}))
+        if skips:
+            rec["artifactSkips"] = skips
         history.append(rec)
     elif op == "bind":
         a = history[-1]
@@ -293,12 +361,23 @@ def event(op, s, q, runs):
             node["acceptance"] = "void"
             _invalidate_dependents(s, {q["node"]}, q.get("changedScope"), bool(q.get("invalidateHighRisk")))
     elif op == "accept":
-        require(history[-1]["result"] == "done" and q["state"] in ("passed", "returned", "void", "waived"))
+        require(bool(history) and history[-1]["result"] == "done", "attempt_not_done")
+        require(q["state"] in ("passed", "returned", "void", "waived"))
         _accept_author_check(s, node, history, q)
         if q["state"] in ("passed", "waived"):
             require(not history[-1].get("invalidated"))
-            require(all(s["nodes"][k]["acceptance"] in ("passed", "waived") for k in node["card"]["deps"]))
+            _require_accept_deps(s, node)
         binding = {}
+        if "externalRef" in q and q["externalRef"] is not None:
+            ref = q["externalRef"]
+            require(isinstance(ref, dict), "invalid_field:externalRef")
+            ref_rec = {"url": line(ref.get("url"), "invalid_field:externalRef.url")}
+            if ref.get("headSha") is not None:
+                require(isinstance(ref["headSha"], str)
+                        and re.fullmatch(r"[0-9a-fA-F]{40}", ref["headSha"]),
+                        "invalid_field:externalRef.headSha")
+                ref_rec["headSha"] = ref["headSha"]
+            binding["externalRef"] = ref_rec
         if q["state"] == "passed":
             if "reviewDispatch" in q:
                 reviewer = label(q["reviewDispatch"])
@@ -308,7 +387,8 @@ def event(op, s, q, runs):
                 value = line(q["artifactFingerprint"])
                 require(re.fullmatch(r"(?:sha256:)?[0-9a-fA-F]{64}", value))
                 binding["artifactFingerprint"] = value
-            require(q["screen"] is True and q["review"] == "APPROVE" and q["independent"] is True)
+            require(q["screen"] is True and q["review"] == "APPROVE" and q["independent"] is True,
+                    "accept_screen_required")
             if q.get("incremental") is True:
                 if node["card"]["risk"] == "high" or node["card"]["role"] in ("review", "operate"):
                     require(q.get("fullVerified") is True)
@@ -472,7 +552,7 @@ def progress(s, data):
     for name, node in s["nodes"].items():
         feedback = "、".join(f"反馈 v{f['draft']} " + ("待处理" if f["state"] == "pending" else states[f["state"]])
                             for f in node["feedback"]) or ""
-        waiting = any(s["nodes"][k]["acceptance"] not in ("passed", "waived") for k in node["card"]["deps"])
+        waiting = any(not _dep_satisfied(s, node, k) for k in node["card"]["deps"])
         for i, a in enumerate(node["attempts"] or [{}], 1):
             plan = a.get("plan") or {}
             agent = public(a["executor"]) if "executor" in a else "未回报"

@@ -86,4 +86,8 @@ for _ in range(15):
             (sessions / 's.jsonl').write_text(json.dumps(dict(timestamp='2026-11-26T10:00:00Z', payload=dict(type='token_count', info=dict(total_token_usage=dict(input_tokens=1, output_tokens=0))))))
             result = token_gate([brain], [log], sessions, now, utc)
             self.assertFalse(result['agy_allowed_next'])
-            self.assertEqual(result['agy_brain_dirs'], [str(brain.resolve())])
+            self.assertEqual(result['agy_brain_dirs_count'], 1)
+            self.assertEqual(result['agy_log_dirs_count'], 1)
+            self.assertNotIn('agy_brain_dirs', result)
+            self.assertEqual(token_gate([brain], [log], sessions, now, utc, debug_sources=True)['agy_brain_dirs'],
+                             [str(brain.resolve())])

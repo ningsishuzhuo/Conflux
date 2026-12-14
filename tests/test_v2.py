@@ -456,6 +456,163 @@ print(json.dumps(dict(result=dict(dispatchId='live'+str(len(p.read_text().splitl
             self.assertEqual(cmd[cmd.index("--worktree")+1],"path:"+str(Path.cwd().resolve()))
 
 
+class MainV2InputTests(unittest.TestCase):
+    def _stdin(self, text="", tty=False):
+        import io
+        class FakeStdin(io.StringIO):
+            def __init__(self):
+                super().__init__(text)
+                self.reads = 0
+            def read(self, *args):
+                self.reads += 1
+                return super().read(*args)
+            def isatty(self):
+                return tty
+        return FakeStdin()
+
+    def _call(self, argv, stdin, env=None):
+        import io
+        from unittest.mock import patch
+        from conflux_state import main_v2
+        out, err = io.StringIO(), io.StringIO()
+        patches = [patch.object(sys, "stdin", stdin), patch.object(sys, "stdout", out),
+                   patch.object(sys, "stderr", err)]
+        if env:
+            patches.append(patch.dict(os.environ, env))
+        for item in patches:
+            item.start()
+        try:
+            return main_v2(argv), out.getvalue(), err.getvalue()
+        except SystemExit as exc:
+            exc._stdout, exc._stderr = out.getvalue(), err.getvalue()
+            raise
+        finally:
+            for item in patches:
+                item.stop()
+
+    def test_unknown_op_and_schema_exit_before_stdin(self):
+        from unittest.mock import patch
+        import io
+        from conflux_state import main_v2
+        for argv in (["statusx"], ["schema", "bogus"]):
+            stdin = self._stdin()
+            with patch.object(sys, "stdin", stdin), patch.object(sys, "stdout", io.StringIO()), \
+                 patch.object(sys, "stderr", io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    main_v2(argv)
+            self.assertEqual(error.exception.code, 2)
+            self.assertEqual(stdin.reads, 0)
+
+    def test_tty_without_input_never_reads(self):
+        stdin = self._stdin(tty=True)
+        with self.assertRaises(SystemExit) as error:
+            self._call(["status"], stdin)
+        self.assertEqual(error.exception.code, 2)
+        self.assertEqual(stdin.reads, 0)
+
+    def test_non_tty_stdin_timeout(self):
+        import time
+        read_fd, write_fd = os.pipe()
+        stdin = self._stdin()
+        stdin.fileno = lambda: read_fd
+        try:
+            start = time.time()
+            with self.assertRaises(SystemExit) as error:
+                self._call(["status"], stdin, {"CONFLUX_V2_STDIN_TIMEOUT": "0.2"})
+            self.assertEqual(error.exception.code, 2)
+            self.assertLess(time.time() - start, 3)
+            self.assertIn("reason=missing_input", error.exception._stderr)
+            self.assertEqual(stdin.reads, 0)
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+
+    def test_explicit_dash_reads_tty_stdin_without_timeout(self):
+        payload = {"base": {"version": 1, "rules": []}, "override": {"version": 1, "rules": []}}
+        stdin = self._stdin(json.dumps(payload), tty=True)
+        code, out, err = self._call(["merge-prefs", "--input", "-"], stdin)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), payload["base"])
+
+    def test_schema_listing_and_freeze(self):
+        stdin = self._stdin()
+        code, out, err = self._call(["schema"], stdin)
+        self.assertEqual(code, 0)
+        self.assertEqual(stdin.reads, 0)
+        listing = json.loads(out)
+        self.assertEqual(set(listing), {"ops"})
+        for op in ("freeze", "dispatch", "receipt", "accept", "checkpoint", "status", "preflight", "close", "archive"):
+            self.assertIn(op, listing["ops"])
+        for target in ("freeze", "dispatch", "receipt", "accept", "checkpoint", "status", "preflight", "close", "archive"):
+            stdin = self._stdin()
+            code, out, err = self._call(["schema", target], stdin)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(stdin.reads, 0)
+            payload = json.loads(out)
+            self.assertEqual(payload["op"], target)
+            self.assertIn("required", payload)
+            self.assertIn("optional", payload)
+            self.assertIsInstance(payload["example"], dict)
+        self.assertIn("budget", json.loads(self._call(["schema", "freeze"], self._stdin())[1])["required"])
+
+    def test_missing_field_hint_line(self):
+        payload = dict(project="p", task="t", run="r", owner="o", confirmed=True, contract="c",
+                       nodes={"a": dict(goal="g", inputs="i", output="o", evidence="e", risk="low",
+                                        permission="read", deps=[], role="make", domain="code", difficulty="M")},
+                       decisions=[], next="n", budget={"p": 1})
+        with self.assertRaises(SystemExit) as error:
+            self._call(["freeze"], self._stdin(json.dumps(payload)))
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn("reason=missing_field:title", error.exception._stderr)
+        self.assertIn("action=fill_required_field", error.exception._stderr)
+
+    def test_preflight_pool_template(self):
+        card = dict(goal="g", inputs="i", output="o", evidence="e", risk="low", permission="read",
+                    deps=[], role="make", domain="code", difficulty="M")
+        freeze = dict(project="p", task="t", run="r", owner="o", confirmed=True, contract="c",
+                      nodes={"a": card}, decisions=[], next="n", title="demo",
+                      budget={"x": 5, "y": 5}, coordPool="x")
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home),
+                   PATH=str(self.home) + os.pathsep + os.environ["PATH"],
+                   CONFLUX_POLICY=str(Path("policy.json").resolve()),
+                   CONFLUX_LEDGER=str(self.home / "ledger.jsonl"))
+        env.pop("CONFLUX_ROUTING", None)
+        pops = subprocess.run([sys.executable, "conflux.py", "v2", "freeze"], input=json.dumps(freeze),
+                              text=True, capture_output=True, encoding="utf-8", env=env)
+        self.assertEqual(pops.returncode, 0, pops.stderr)
+        runs_path = self.home / ".local/state/conflux/v2/runs.json"
+        before = runs_path.read_bytes()
+        hit = subprocess.run([sys.executable, "conflux.py", "v2", "preflight"],
+                             input=json.dumps(dict(project="p", task="t", run="r")),
+                             text=True, capture_output=True, encoding="utf-8", env=env)
+        self.assertEqual(hit.returncode, 0, hit.stderr)
+        self.assertEqual(runs_path.read_bytes(), before)
+        result = json.loads(hit.stdout)
+        self.assertEqual(result["coordPool"], "x")
+        pools = result["dispatchPoolsTemplate"]["pools"]
+        self.assertEqual(pools["x"], {"balance": None, "closing": 0, "expires": None, "unmetered": False})
+        self.assertEqual(pools["y"], pools["x"])
+        self.assertEqual(set(result["measurementRequired"]),
+                         {"pools.x.balance", "pools.x.expires", "pools.y.balance", "pools.y.expires"})
+        miss = subprocess.run([sys.executable, "conflux.py", "v2", "preflight"],
+                              input=json.dumps(dict(project="p", task="t", run="absent")),
+                              text=True, capture_output=True, encoding="utf-8", env=env)
+        self.assertEqual(miss.returncode, 0, miss.stderr)
+        missed = json.loads(miss.stdout)
+        self.assertEqual(missed["dispatchPoolsTemplate"]["pools"], {})
+        self.assertIsNone(missed["coordPool"])
+        self.assertEqual(missed["measurementRequired"], [])
+        bare = subprocess.run([sys.executable, "conflux.py", "v2", "preflight"], input="{}",
+                              text=True, capture_output=True, encoding="utf-8", env=env)
+        self.assertEqual(bare.returncode, 0, bare.stderr)
+        self.assertEqual(json.loads(bare.stdout)["dispatchPoolsTemplate"]["pools"], {})
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+
+
 class WindowsCiRegressionTests(unittest.TestCase):
     def test_exclusive_lock_yields_locked_handle_and_releases_on_error(self):
         import threading, time

@@ -63,9 +63,16 @@ class ClientRulesTests(unittest.TestCase):
                 header = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
             if path.name != "CLAUDE.md":
                 self.assertIn("控制面命令（`conflux`、`orca orchestration`）不计入", header)
-            for marker in ("超过 1 条即委派", "git status", "系统或应用私有文件",
-                           "外部工具源码", "先问用户", "Conflux 统一选路", "preferences.json"):
+            for marker in ("≤6", "git status", "控制面命令（`conflux`、`orca orchestration`）不计入",
+                           "全量测试首步一律经 Conflux 统一选路派 `dsh`", "Plan Mode",
+                           "系统或应用私有文件", "外部工具源码", "先问用户",
+                           "Conflux 统一选路", "preferences.json"):
                 self.assertIn(marker, header, str(path))
+        for path in (ROOT / "AGENTS.md", SKILLS / "autonomy/SKILL.md"):
+            source = path.read_text(encoding="utf-8")
+            for marker in ("未经用户显式许可，禁止在用户不可见处启动任何宿主内置 subagent",
+                           "所有委派一律经 Conflux 统一选路派出用户可见的 worker"):
+                self.assertIn(marker, source, str(path))
 
     def test_explicit_user_directive_has_highest_priority(self):
         targets = [
@@ -118,7 +125,7 @@ class ClientRulesTests(unittest.TestCase):
             self.assertIn(marker, dispatch)
 
     def test_no_legacy_model_hardbindings(self):
-        legacy = ("全量测试首步一律派 DSH", "同分优先 Codex", "平局优先 Codex",
+        legacy = ("同分优先 Codex", "平局优先 Codex",
                   "AGY 极轻全程协调", "主力执行者（Codex）", "单次 DSH 派单",
                   "优先安排 AGY 审查", "回退独立 Codex", "含糊或失败转 Codex",
                   "工作区脏时转 Codex", "确认停止后直转 Codex")

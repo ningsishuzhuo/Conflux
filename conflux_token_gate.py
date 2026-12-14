@@ -1,23 +1,18 @@
 """Five-hour token gate shared by usage and dispatch."""
-import json
-import os
-import sys
-from datetime import timedelta
+import json, os, sys
+from datetime import timedelta, timezone
 from pathlib import Path
 
 from conflux_safety_monitor import agy_coordinator, agy_safety_monitor
 
 
 def source_dirs(values):
-    if not values:
-        raise ValueError('missing required data source')
+    if not values: raise ValueError('missing required data source')
     dirs = []
     for value in values:
         path = Path(value).expanduser()
-        if ".." in path.parts:
-            raise ValueError("parent traversal in data source")
-        if not path.is_absolute():
-            path = Path.cwd() / path
+        if ".." in path.parts: raise ValueError("parent traversal in data source")
+        if not path.is_absolute(): path = Path.cwd() / path
         current = Path(path.anchor)
         for part in path.parts[1:]:
             current = current / part
@@ -34,8 +29,7 @@ def source_dirs(values):
 
 
 def token_values(usage):
-    if not isinstance(usage, dict):
-        raise ValueError('invalid token usage')
+    if not isinstance(usage, dict): raise ValueError('invalid token usage')
     def integer(name, default=None):
         value = usage.get(name, default)
         if type(value) is not int or value < 0:
@@ -43,13 +37,16 @@ def token_values(usage):
         return value
     inputs, output = integer('input_tokens'), integer('output_tokens')
     cached = integer('cached_input_tokens', 0)
-    if cached > inputs:
-        raise ValueError('cached input exceeds input')
+    if cached > inputs: raise ValueError('cached input exceeds input')
     return inputs, cached, output
 
 
-def session_tokens(path, now, parse_time, strict=True):
+def session_tokens(path, now, parse_time, strict=True, prune_old=False):
     start = now - timedelta(hours=5)
+    if prune_old:
+        try:
+            if path.stat().st_mtime < start.timestamp(): return 0
+        except FileNotFoundError: return 0
     events, skipped = [], 0
     with path.open('rb') as source:
         for raw in source:
@@ -83,11 +80,9 @@ def session_tokens(path, now, parse_time, strict=True):
         if stamp > now or (total is None and last is None):
             continue
         if stamp <= start:
-            if total is not None:
-                previous, baseline = total, True
+            if total is not None: previous, baseline = total, True
             continue
-        if not baseline:
-            raise ValueError('missing_baseline')
+        if not baseline: raise ValueError('missing_baseline')
         if total is not None:
             if previous is None or any(a < b for a, b in zip(total, previous)):
                 raise ValueError('counter_reset')
@@ -106,9 +101,10 @@ def session_tokens(path, now, parse_time, strict=True):
     return consumed
 
 
-def token_gate(brain_dirs, log_dirs, sessions_dir, now, parse_time, prune_old=False):
+def token_gate(brain_dirs, log_dirs, sessions_dir, now, parse_time, prune_old=False, debug_sources=False):
     brains, logs = source_dirs(brain_dirs), source_dirs(log_dirs)
     sessions = source_dirs([sessions_dir] if sessions_dir else [])
+    now_utc = now.replace(tzinfo=now.tzinfo or timezone.utc).astimezone(timezone.utc); window_start_ts = (now_utc - timedelta(hours=5)).timestamp()
     def fail(error): raise error
     paths = set()
     for brain in brains:
@@ -116,14 +112,11 @@ def token_gate(brain_dirs, log_dirs, sessions_dir, now, parse_time, prune_old=Fa
             target = session
             for part in (".system_generated", "logs", "transcript.jsonl"):
                 target = target / part
-                if target.is_symlink():
-                    raise ValueError("symlinked transcript path")
-            if target.exists() and session.is_symlink():
-                raise ValueError("symlinked transcript path")
+                if target.is_symlink(): raise ValueError("symlinked transcript path")
+            if target.exists() and session.is_symlink(): raise ValueError("symlinked transcript path")
     for root in logs + sessions:
         for base, dirs, names in os.walk(root, onerror=fail):
-            if any((Path(base) / name).is_symlink() for name in dirs):
-                raise ValueError('symlinked data directory')
+            if any((Path(base) / name).is_symlink() for name in dirs): raise ValueError('symlinked data directory')
             for name in names:
                 path = Path(base) / name
                 if ((root in sessions and name.endswith('.jsonl')) or
@@ -131,14 +124,21 @@ def token_gate(brain_dirs, log_dirs, sessions_dir, now, parse_time, prune_old=Fa
                     if path.is_symlink():
                         raise ValueError('symlinked data file')
                     if root in sessions:
+                        if prune_old:
+                            try:
+                                if path.stat().st_mtime < window_start_ts: continue
+                            except FileNotFoundError: continue
                         paths.add(path.resolve())
     codex = sum(session_tokens(path, now, parse_time, strict=False) for path in sorted(paths))
     agy_stats = agy_coordinator(brains, now, prune_old, strict=True)
     agy = agy_stats['non_cache_tokens']
-    rate = agy_safety_monitor(logs, now, prune_old, warn=False, strict=True)['rate_limit_429']
-    return dict(agy_brain_dirs=[str(p) for p in brains], agy_log_dirs=[str(p) for p in logs],
-                agy_non_cache_tokens=agy, codex_non_cache_tokens=codex,
-                rate_limit_429=rate, agy_allowed_next=agy_stats['turns'] > 0 and codex > 0 and rate == 0 and agy < codex)
+    safety_stats = agy_safety_monitor(logs, now, prune_old, warn=False, strict=True)
+    rate = safety_stats['rate_limit_429']
+    result = dict(agy_brain_dirs_count=len(brains), agy_log_dirs_count=len(logs), agy_non_cache_tokens=agy, codex_non_cache_tokens=codex,
+                  rate_limit_429=rate, agy_allowed_next=agy_stats['turns'] > 0 and codex > 0 and rate == 0 and agy < codex, agy_coordinator=agy_stats, agy_safety_monitor=safety_stats)
+    if debug_sources:
+        result.update(agy_brain_dirs=[str(p) for p in brains], agy_log_dirs=[str(p) for p in logs])
+    return result
 
 
 def windows_sources(args, strict=False):

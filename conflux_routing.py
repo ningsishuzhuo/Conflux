@@ -1,5 +1,5 @@
 """Local eligibility, reservation planning and Orca dispatch."""
-import json, math, os, shutil, statistics, subprocess, time
+import json, math, os, shutil, statistics, subprocess, sys, time
 from uuid import uuid4
 from argparse import Namespace
 from pathlib import Path
@@ -306,12 +306,15 @@ def stage_budget_remaining(s, node_name, pool, pools=None, p=None):
 
 def remaining(pool, p, runs, pools=None, s=None, node_name=None, now=None):
     now = time.time() if now is None else now
-    if (amount(p["expires"]) <= now or p.get("frozen", False) is not False
-            or amount(p.get("rateLimitUntil", 0)) > now
-            or amount(p.get("rateLimit429", 0)) > 0):
+    unmetered = p.get("unmetered") is True
+    expired = (p.get("expires") is not None and amount(p["expires"]) <= now) if unmetered else amount(p["expires"]) <= now
+    if expired or p.get("frozen", False) is not False or amount(p.get("rateLimitUntil", 0)) > now \
+            or amount(p.get("rateLimit429", 0)) > 0:
         return 0
     pool_unit, unit_ok = _pool_unit(p)
     require(unit_ok)
+    if unmetered:
+        return float("inf")
     active = list(_active_pool_holds(runs, pool, p=p, pools=pools))
     held = sum(amt for amt, _, _, _ in active)
     closing = amount(p["closing"])
@@ -381,6 +384,8 @@ def remaining(pool, p, runs, pools=None, s=None, node_name=None, now=None):
 
 def trend_assessment(p, free, now):
     """Evaluate pool consumption trend only on credible same-unit inputs; never fabricate."""
+    if isinstance(p, dict) and p.get("unmetered") is True:
+        return dict(credible=False, status="unknown", pace=None, rate_per_hour=None, pressure=0.05, tag="未知保守")
     ok_burn, bad_reason = _same_unit_credible(p, "burnUnit")
     if not ok_burn:
         tag = "异单位保守" if bad_reason == "unit_mismatch" else "未知保守"
@@ -789,7 +794,7 @@ def select(s, q, runs, perf=None):
     node = s["nodes"][q["node"]]
     card = node["card"]
     history = node["attempts"]
-    spec_hash = fingerprint(q["spec"])
+    spec_hash = fingerprint(q["spec"], spec=True)
     worktree = card.get("worktree", "current")
     require(not {"cwd", "worktree", "repo", "baseBranch"}.intersection(q))
     require(q["authorized"] is True and isinstance(s["budget"], dict))
@@ -847,49 +852,54 @@ def select(s, q, runs, perf=None):
         q.get("costCalibrate") is True
         or str(os.environ.get("CONFLUX_COST_CALIBRATE", "")).lower() in ("1", "true", "yes"))
     cost_ledger_rows = None
+    from collections import Counter
+    rejects = Counter()
+    def reject(reason):
+        rejects[reason] += 1
+        return False
     eligible = []
     agy_state = {}
     for c in q["candidates"]:
         if not isinstance(c.get("route"), list) or len(c["route"]) != 3:
-            continue
+            reject("route"); continue
         route = tuple(c["route"])
         if route not in policy or not all(c.get(k) is True for k in ("allowed", "available", "local")):
-            continue
+            reject("route"); continue
         agent, profile, model = route
         if not all(isinstance(v, str) and v.strip() and not v.startswith("-") for v in route):
-            continue
+            reject("route"); continue
         if c["ability"] != [card[k] for k in ("role", "domain", "difficulty")]:
-            continue
+            reject("capability"); continue
         if not all(isinstance(c[k], list) for k in ("tools", "permissions", "risks")):
-            continue
+            reject("capability"); continue
         if card["permission"] not in c["permissions"] or card["risk"] not in c["risks"]:
-            continue
+            reject("capability"); continue
         if not set(card.get("tools", [])) <= set(c["tools"]) or card.get("route", list(route)) != list(route):
-            continue
+            reject("capability"); continue
         if (card["role"] == "review" or card.get("independent", False) is not False) and (
                 c.get("independent") is not True or card["permission"] != "read"):
-            continue
+            reject("capability"); continue
         effort = c.get("effort")
         env = label(c.get("environment", "local"))
         mode = c.get("mode")
         ok_chan, _ = check_channel(agent, model, effort, mode, card, c, policy[route], agy_ready, agy_state,
                                   user_directive=directive)
         if not ok_chan:
-            continue
+            reject("channel"); continue
         cat_entry = catalog_cache.get(f"{env}:{agent}")
         ok_cat, resolved_model, _ = verify_candidate_catalog(agent, model, effort, mode, cat_entry, now=now)
         if not ok_cat or not isinstance(resolved_model, str):
-            continue
+            reject("catalog"); continue
         pool, channel = label(c["pool"]), label(c["channel"])
         if previous and (channel == previous["channel"] or pool == history[-1]["pool"]
                          or all(policy[route][k] == previous["route"][k] for k in ("agent", "model"))):
-            continue
+            reject("route"); continue
         if pool not in s["budget"] or pool not in q["pools"]:
-            continue
+            reject("pool"); continue
         p = q["pools"][pool]
         pool_unit, pool_unit_ok = _pool_unit(p)
         if not pool_unit_ok:
-            continue
+            reject("pool"); continue
         if c.get("unit") and c.get("currency") and c["unit"] != c["currency"]:
             continue
         cand_unit = c.get("currency") or c.get("unit")
@@ -899,7 +909,7 @@ def select(s, q, runs, perf=None):
         try:
             pool_free = remaining(pool, p, runs, pools=q["pools"], s=s, node_name=q["node"], now=now)
         except ValueError:
-            continue
+            reject("pool"); continue
         spent = sum(_attempt_pool_spent(a, pool) for a in attempts({"run": s}))
         free = min(pool_free, amount(s["budget"][pool]) - spent)
         stage_free = stage_budget_remaining(s, q["node"], pool, pools=q["pools"], p=p)
@@ -1117,6 +1127,9 @@ def select(s, q, runs, perf=None):
             exec_hold=exec_hold, coord_hold=coord_hold, coord_actual=coord_actual,
             plan=plan, hold=hold, p=p,
         ))
+    if not eligible:
+        summary = ",".join(f"{k}:{v}" for k, v in sorted(rejects.items()))
+        print("rejected=" + (summary or "none"), file=sys.stderr)
     require(eligible, "no_eligible_candidate")
     has_preferred = any(item["tier"] == "preferred" for item in eligible)
     ranked = []
@@ -1169,7 +1182,7 @@ def select(s, q, runs, perf=None):
     plan["workspace"] = s["workspace"]
     plan["placement"] = placement(s["workspace"], worktree, q.get("from"))
     q.update(attempt=uuid4().hex, plan=plan, pool=score[-1], sharedPool=chosen_shared,
-             reserve=exec_hold, balance=p["balance"], closing=p["closing"], expires=p["expires"],
+             reserve=exec_hold, balance=p.get("balance"), closing=p.get("closing"), expires=p.get("expires"),
              takeover=previous is not None)
     # Only the selected plan can supply derived reservation identity.
     for key in ("coordPool", "coordSharedPool", "coordReserve"):
@@ -1188,7 +1201,7 @@ def launch(q):
     from conflux_state import fingerprint
     plan = q["plan"]
     route = plan["route"]
-    require(fingerprint(q["spec"]) == plan["specHash"])
+    require(fingerprint(q["spec"], spec=True) == plan["specHash"], "spec_fingerprint_mismatch")
     require(q["expires"] > time.time())
     cmd = [shutil.which("orca") or "orca", "orchestration", "worker-start", "--agent", route["agent"]]
     if route["model"] != "default":

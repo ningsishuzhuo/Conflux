@@ -25,7 +25,18 @@ Task 已有正式 `worker_done` 且期间存在 `orchestration approve` 时，�
 
 ## 付费渠道、用户显式授权与 Antigravity Opus 红线
 
-**用户显式授权最高优先级**：用户本轮显式点名或授权某渠道/模型（统一涵盖 Claude、Claude Code、Antigravity Opus、`dsh` 等全部通道）时，具有最高优先级——免二次确认、免不适用额度渠道的币种/金额上限追问、直通跳过 AGY 5h 配比门禁、`dsh` 低风险通道限制及 `avoid`/`restricted` 软偏好；冻结派单用 `userDirective`，未冻结底层入口用 `--user-directive` / `--authorize-paid`。仅保留 `disabled` 硬拦截与账本记账底线；协调者主动提议或意图模糊不算授权。
+**用户显式授权最高优先级**：用户本轮显式点名或授权某渠道/模型（统一涵盖 Claude、Claude Code、Antigravity Opus、`dsh` 等全部通道）时，免二次确认、免不适用额度渠道的币种/金额上限追问、跳过 AGY 5h 配比门禁及 `avoid`/`restricted` 软偏好；冻结派单用 `userDirective`，未冻结底层入口用 `--user-directive` / `--authorize-paid`。仅保留 `disabled` 硬拦截与账本记账底线；协调者主动提议或意图模糊不算授权。各渠道放行边界以本矩阵为准（行为真源见 CLI 契约的通道硬校验）。
+
+### 授权决策矩阵
+
+| 渠道 | 无 `userDirective` | 有 `userDirective` | 仍不可绕过 |
+| --- | --- | --- | --- |
+| Claude / Antigravity Opus / 付费渠道 | 按 `paid` 授权：精确策略交集 + 本次 paid 对象（币种/上限/route 等） | 免二次确认与币种/金额追问 | `disabled`、账本记账 |
+| `dsh` | 仅低风险且 `poolQualified=true`；禁 `review`/`operate`/`coordinate` | 跳过低风险/角色/`poolQualified` 限制（任意风险、含 `review` 可审） | `review` 仍要求候选 `independent=true` 且卡 `permission=read`；`model="default"` 命中 `restricted` 时 fail-closed |
+| AGY（Antigravity） | 五小时门禁（`agy_allowed_next` 等） | 跳过 AGY 5h 配比门禁 | `disabled`、数据源 fail-closed 的账本底线 |
+| 其他/通用渠道 | 按岗位/权限/风险/工具硬筛与个人偏好 | 跳过 `avoid`/`restricted` 软偏好 | `disabled`、账本记账 |
+
+注：`default_pool_allowed` 的 `dsh` 限调研/验证语境仅指无受信目录、无冻结资格时的自动枚举通道，不代表显式登记候选的全局规则。
 
 未获该授权时，全部付费代理与 Antigravity Claude/Opus 均按 `paid` 授权管理，冻结后经策略精确交集与适配器校验，逐渠道核对本次用途、明确授权、币种与费用上限，禁止继承许可。个人具体模型、档位与模式偏好（如优先、避让、仅 Chat、受限须 paid）配置于仓外 `~/.config/conflux/preferences.json`（或 `CONFLUX_PREFERENCES`），不写入公共规则与算法。
 严禁其他池异常时擅自用 Opus 或付费渠道替补，或借 `model: default` 偷渡。

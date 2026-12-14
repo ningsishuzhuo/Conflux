@@ -602,7 +602,10 @@ print(json.dumps({"dispatchId": "c4"}))
                 '--agy-log-dir', str(logs), '--codex-sessions-dir', str(sessions)]
         for target, field in (('agy_coordinator', 'agy_coordinator'),
                               ('agy_safety_monitor', 'agy_safety_monitor')):
-            with self.subTest(target=target), patch('conflux_usage.' + target, side_effect=PermissionError('denied')):
+            # token_gate computes both AGY scans first and usage reuses them;
+            # patch both bindings so the failure surfaces in either path.
+            with self.subTest(target=target), patch('conflux_usage.' + target, side_effect=PermissionError('denied')), \
+                    patch('conflux_token_gate.' + target, side_effect=PermissionError('denied')):
                 out = StringIO()
                 with redirect_stdout(out), redirect_stderr(StringIO()):
                     self.assertEqual(usage(args), 0)

@@ -25,14 +25,27 @@ def require(ok, code="invalid_state"):
         raise Reason(code)
 
 
-def label(x):
-    require(isinstance(x, str) and re.fullmatch(r'[\w.-]{1,96}', x))
+def label(x, code="invalid_state"):
+    require(isinstance(x, str) and re.fullmatch(r'[\w.-]{1,96}', x), code)
     return x
 
 
-def line(x):
-    require(isinstance(x, str) and x.strip() and x.splitlines() == [x])
+def line(x, code="invalid_state"):
+    require(isinstance(x, str) and x.strip() and x.splitlines() == [x], code)
     return x
+
+
+def _field_value(q, name):
+    require(name in q, f"missing_field:{name}")
+    return q[name]
+
+
+def _label_field(q, name):
+    return label(_field_value(q, name), f"invalid_field:{name}")
+
+
+def _line_field(q, name):
+    return line(_field_value(q, name), f"invalid_field:{name}")
 
 
 def digest(obj):
@@ -40,7 +53,7 @@ def digest(obj):
 
 
 def identity(q):
-    return [getpass.getuser(), platform.node(), label(q["project"]), label(q["task"])]
+    return [getpass.getuser(), platform.node(), _label_field(q, "project"), _label_field(q, "task")]
 
 
 def workspace():
@@ -50,7 +63,7 @@ def workspace():
 
 
 def _nonneg(x):
-    require(type(x) in (int, float) and math.isfinite(x) and x >= 0)
+    require(_amount_value(x))
     return x
 
 
@@ -68,31 +81,166 @@ def _validate_stage_budgets(raw):
 
 
 def _base_state(q):
-    require(q["confirmed"] is True and q["nodes"] and isinstance(q["decisions"], list), "missing_field:confirmed")
-    require(q["contract"] and isinstance(q["contract"], (str, dict)), "missing_field:contract")
+    require(q.get("confirmed") is True, "missing_field:confirmed")
+    require(isinstance(q.get("nodes"), dict) and q["nodes"], "invalid_field:nodes")
+    require(isinstance(q.get("decisions"), list), "invalid_field:decisions")
+    contract = _field_value(q, "contract")
+    require(contract and isinstance(contract, (str, dict)), "invalid_field:contract")
+    _field_value(q, "budget")
     nodes = {}
     for name, card in q["nodes"].items():
-        for k in "goal inputs output evidence risk permission domain difficulty".split():
-            line(card[k])
+        require(isinstance(card, dict), "invalid_field:nodes.card")
+        stored = dict(card)
+        for k in "goal output evidence risk permission domain difficulty".split():
+            value = card.get(k)
+            require(isinstance(value, str) and value.strip() and value.splitlines() == [value],
+                    f"invalid_field:nodes.{k}")
+        raw_inputs = card.get("inputs")
+        if isinstance(raw_inputs, list):
+            require(raw_inputs and all(isinstance(v, str) and v.strip() and v.splitlines() == [v]
+                                       for v in raw_inputs), "invalid_field:nodes.inputs")
+            stored["inputs"] = "；".join(raw_inputs)
+        else:
+            require(isinstance(raw_inputs, str) and raw_inputs.strip()
+                    and raw_inputs.splitlines() == [raw_inputs], "invalid_field:nodes.inputs")
         if "stage" in card:
-            line(card["stage"])
+            line(card["stage"], "invalid_field:nodes.stage")
         if "scope" in card:
             scopes = [card["scope"]] if isinstance(card["scope"], str) else card["scope"]
-            require(isinstance(scopes, list) and scopes and all(line(v) for v in scopes))
-        require("route" not in card or (isinstance(card["route"], list) and len(card["route"]) == 3 and all(line(v) for v in card["route"])))
-        require(card.get("worktree", "current") in ("current", "new-child"))
-        require(card["role"] in "coordinate research design make verify review operate".split())
-        require(isinstance(card["deps"], list) and set(card["deps"]) <= nodes.keys())
-        nodes[label(name)] = dict(card=card, acceptance="pending", attempts=[], feedback=[])
-    state = dict(workspace=workspace(), scope=identity(q), run=label(q["run"]), owner=label(q["owner"]), epoch=1,
-                 version=0, title=line(q["title"]), contract=q["contract"], nodes=nodes,
-                 budget=q["budget"], decisions=q["decisions"], next=line(q["next"]),
+            require(isinstance(scopes, list) and scopes
+                    and all(line(v, "invalid_field:nodes.scope") for v in scopes),
+                    "invalid_field:nodes.scope")
+        require("route" not in card or (isinstance(card["route"], list) and len(card["route"]) == 3
+                                        and all(line(v, "invalid_field:nodes.route") for v in card["route"])),
+                "invalid_field:nodes.route")
+        require(card.get("worktree", "current") in ("current", "new-child"), "invalid_field:nodes.worktree")
+        require(card.get("role") in "coordinate research design make verify review operate".split(), "invalid_field:nodes.role")
+        require(isinstance(card.get("deps"), list) and all(isinstance(d, str) and d in nodes for d in card["deps"]),
+                "invalid_field:nodes.deps")
+        unlock = card.get("unlock", "accept")
+        require(unlock in ("accept", "receipt"), "invalid_field:nodes.unlock")
+        if unlock == "receipt":
+            require(card.get("role") in ("research", "design", "make", "verify"),
+                    "invalid_field:nodes.unlock")
+            for dep in card["deps"]:
+                require(not (nodes[dep]["card"].get("risk") == "high"
+                             and card.get("permission") != "read"), "invalid_field:nodes.unlock")
+        if "source" in card:
+            source = card["source"]
+            require(isinstance(source, dict), "invalid_field:nodes.source")
+            require(source.get("kind") in ("remote-pr", "local"), "invalid_field:nodes.source.kind")
+            line(source.get("url"), "invalid_field:nodes.source.url")
+            if source.get("headSha") is not None:
+                require(isinstance(source["headSha"], str)
+                        and re.fullmatch(r"[0-9a-fA-F]{40}", source["headSha"]),
+                        "invalid_field:nodes.source.headSha")
+        nodes[label(name)] = dict(card=stored, acceptance="pending", attempts=[], feedback=[])
+    state = dict(workspace=workspace(), scope=identity(q), run=_label_field(q, "run"),
+                 owner=_label_field(q, "owner"), epoch=1,
+                 version=0, title=_line_field(q, "title"), contract=contract, nodes=nodes,
+                 budget=q["budget"], decisions=q["decisions"], next=_line_field(q, "next"),
                  start=int(time.time()), blocker="", artifacts={})
     if "stageBudgets" in q:
         state["stageBudgets"] = _validate_stage_budgets(q["stageBudgets"])
     if "coordPool" in q and q["coordPool"] is not None:
-        state["coordPool"] = label(q["coordPool"])
+        state["coordPool"] = label(q["coordPool"], "invalid_field:coordPool")
     return state
+
+
+def _amount_value(x):
+    return (type(x) is int and 0 <= x <= sys.float_info.max
+            or type(x) is float and math.isfinite(x) and x >= 0)
+
+
+def _validate_qualifications(items):
+    require(isinstance(items, list), "invalid_field:qualifications")
+    for i, candidate in enumerate(items):
+        prefix = f"invalid_field:qualifications.{i}"
+        require(isinstance(candidate, dict), prefix)
+        for key in ("route", "ability", "tools", "permissions", "risks"):
+            values = candidate.get(key)
+            require(isinstance(values, list)
+                    and (key not in ("route", "ability") or len(values) == 3)
+                    and all(isinstance(v, str) and v.strip() and
+                            (key != "route" or not v.startswith("-")) for v in values),
+                    f"{prefix}.{key}")
+        for key in ("allowed", "available", "local"):
+            require(isinstance(candidate.get(key), bool), f"{prefix}.{key}")
+        for key in ("pool", "channel"):
+            label(candidate.get(key), f"{prefix}.{key}")
+        for key in ("cost", "seconds", "quality"):
+            require(_amount_value(candidate.get(key)), f"{prefix}.{key}")
+        if "independent" in candidate:
+            require(isinstance(candidate["independent"], bool), f"{prefix}.independent")
+        for key in ("effort", "environment"):
+            if key in candidate:
+                label(candidate[key], f"{prefix}.{key}")
+        if "mode" in candidate:
+            require(candidate["mode"] in ("chat", "terminal"), f"{prefix}.mode")
+        ability = candidate["ability"]
+        require(ability[0] in "coordinate research design make verify review operate".split(),
+                f"{prefix}.ability")
+        require(ability[2] in ("S", "M", "L", "XL"), f"{prefix}.ability")
+
+
+def _trusted_routing_candidates():
+    explicit = os.environ.get("CONFLUX_ROUTING")
+    path = Path(explicit) if explicit else Path.home() / ".config/conflux/routing.json"
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        data = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
+    except Exception:
+        return None
+    candidates = data.get("candidates") if isinstance(data, dict) else None
+    return candidates if isinstance(candidates, list) else None
+
+
+def _static_match(candidate, card, budget):
+    if not isinstance(candidate, dict):
+        return False
+    route = candidate.get("route")
+    if not (isinstance(route, list) and len(route) == 3
+            and all(isinstance(v, str) and v.strip() and not v.startswith("-") for v in route)):
+        return False
+    if candidate.get("ability") != [card.get(k) for k in ("role", "domain", "difficulty")]:
+        return False
+    tools, permissions, risks = candidate.get("tools"), candidate.get("permissions"), candidate.get("risks")
+    if not all(isinstance(v, list) for v in (tools, permissions, risks)):
+        return False
+    card_tools = card.get("tools", [])
+    if not isinstance(card_tools, list) or not set(card_tools) <= set(tools):
+        return False
+    if card.get("permission") not in permissions or card.get("risk") not in risks:
+        return False
+    if "route" in card and card["route"] != route:
+        return False
+    if (card.get("role") == "review" or card.get("independent", False) is not False) and (
+            candidate.get("independent") is not True or card.get("permission") != "read"):
+        return False
+    # dsh channel rules depend on a dispatch-time userDirective, so they are
+    # not statically decidable at freeze and never hard-block here.
+    if candidate.get("mode") is not None and candidate["mode"] not in ("chat", "terminal"):
+        return False
+    if not all(candidate.get(k) is True for k in ("allowed", "available", "local")):
+        return False
+    pool = candidate.get("pool")
+    return isinstance(budget, dict) and pool != "stages" and pool in budget
+
+
+def _qualification_preflight(state, explicit):
+    candidates = []
+    if explicit and isinstance(state.get("qualifications"), list):
+        candidates += state["qualifications"]
+    trusted = _trusted_routing_candidates()
+    if trusted:
+        candidates += trusted
+    if not candidates:
+        return ["qualifications:no_static_candidates"]
+    for node_id, node in state["nodes"].items():
+        if not any(_static_match(c, node["card"], state.get("budget")) for c in candidates):
+            raise Reason(f"invalid_field:qualifications.node.{node_id}")
+    return []
 
 
 def initial(q):
@@ -100,11 +248,27 @@ def initial(q):
     state = _base_state(q)
     state["protocol"] = "2.3"
     state["qualifications"] = q.get("qualifications", [])
-    require(isinstance(state["qualifications"], list) and all(isinstance(c, dict) for c in state["qualifications"]))
-    require(isinstance(state["budget"], dict) and state["budget"])
-    for card in q["nodes"].values():
+    _validate_qualifications(state["qualifications"])
+    raw_budget = state["budget"]
+    require(isinstance(raw_budget, dict) and raw_budget, "invalid_field:budget")
+    budget = dict(raw_budget)
+    for key, value in budget.items():
+        if key == "stages":
+            try:
+                budget[key] = _validate_stage_budgets(value)
+            except Reason:
+                raise Reason("invalid_field:budget") from None
+        else:
+            require(_amount_value(value), "invalid_field:budget")
+    state["budget"] = budget
+    if state.get("coordPool") is not None:
+        require(state["coordPool"] != "stages" and state["coordPool"] in budget, "invalid_field:coordPool")
+    for node in state["nodes"].values():
+        card = node["card"]
         if "route" in card:
-            line(card["userDirective"])
+            require(isinstance(card.get("userDirective"), str) and card["userDirective"].strip()
+                    and card["userDirective"].splitlines() == [card["userDirective"]], "invalid_field:userDirective")
+    state["warnings"] = _qualification_preflight(state, "qualifications" in q)
     return state
 
 
@@ -122,7 +286,58 @@ def _inflight(s):
     return False
 
 
-def mutate(op, s, q, runs, perf=None):
+def _select_once(s, q, runs, perf, root):
+    """Under the V2 lock, suppress unchanged failed routes across CLI processes."""
+    from conflux_routing import select
+    if root is None or s.get("protocol") != "2.3":
+        return select(s, q, runs, perf=perf)
+    node = q["node"]
+    require(isinstance(node, str) and node in s["nodes"], "invalid_field:node")
+    marker = root / ("blocked-" + digest([s["scope"], s["run"], node]))
+    require(not marker.is_symlink())
+    config = Path.home() / ".config/conflux"
+    small_files = [config / "preferences.json", config / "policy.json", config / "routing.json"]
+    for key in ("CONFLUX_PREFERENCES", "CONFLUX_POLICY", "CONFLUX_ROUTING"):
+        if os.getenv(key):
+            small_files.append(Path(os.environ[key]))
+    catalog_files = [root / "catalog_cache.json"]
+    if os.getenv("CONFLUX_CATALOG_CACHE"):
+        catalog_files.append(Path(os.environ["CONFLUX_CATALOG_CACHE"]))
+
+    def _content_stamp(p):
+        try:
+            return hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
+        except OSError:
+            return None
+
+    def _catalog_stamp(p):
+        try:
+            stat = p.stat() if p.is_file() else None
+        except OSError:
+            return None
+        return (stat.st_mtime_ns, stat.st_size) if stat else None
+
+    stamps = [(str(p), _content_stamp(p)) for p in small_files]
+    stamps += [(str(p), _catalog_stamp(p)) for p in catalog_files]
+    pools = q.get("pools", {})
+    require(isinstance(pools, dict) and all(isinstance(p, dict) for p in pools.values()), "invalid_field:pools")
+    fields = ("balance", "closing", "expires", "available", "frozen", "capacity", "unit", "currency",
+              "sharedPool", "sharedPoolUnknown", "windowSeconds", "unmetered")
+    snapshot = {k: {field: p.get(field) for field in fields}
+                for k, p in pools.items()}
+    signature = digest([s["epoch"], snapshot, stamps, q.get("difficulty"), bool(q.get("userDirective"))])
+    if marker.exists() and 0 <= time.time() - marker.stat().st_mtime < 300:
+        require(marker.read_bytes() != signature.encode(), "dispatch_paused")
+    try:
+        select(s, q, runs, perf=perf)
+    except Reason as exc:
+        if exc.code == "no_eligible_candidate":
+            atomic(root, marker, signature.encode())
+        raise
+    marker.unlink(missing_ok=True)
+
+
+def mutate(op, s, q, runs, perf=None, root=None):
     require(q["owner"] == s["owner"] and all(type(q[k]) is int and q[k] == s[k]
             for k in ("epoch", "version")), "stale_owner_or_version")
     if op in ("dispatch", "intent", "claim", "close", "archive") or (op == "receipt" and "retry" in q):
@@ -133,13 +348,24 @@ def mutate(op, s, q, runs, perf=None):
     elif _is_closed(s):
         require(False, "already_closed")
     skip = set()
-    if op == "checkpoint":
+    if op in ("receipt", "settle", "feedback", "bind", "close", "archive"):
+        skip = set(s["artifacts"])
+    elif op == "checkpoint":
         require(isinstance(q.get("files", []), list), "invalid_field:files")
         require(isinstance(q.get("untrackFiles", []), list), "invalid_field:untrackFiles")
         skip = {p for p in q.get("files", []) if isinstance(p, str)}
         skip |= {p for p in q.get("untrackFiles", []) if isinstance(p, str)}
-    elif op in ("close", "archive"):
-        skip = set(s["artifacts"])
+    elif op in ("dispatch", "intent"):
+        raw_skips = q.get("untrackFiles") or []
+        require(isinstance(raw_skips, list) and all(isinstance(p, str) for p in raw_skips),
+                "invalid_field:untrackFiles")
+        skip = set(raw_skips)
+        node_name = q.get("node") if isinstance(q.get("node"), str) else None
+        card = s.get("nodes", {}).get(node_name, {}).get("card", {}) if node_name else {}
+        source = card.get("source") if isinstance(card, dict) else None
+        if (card.get("role") == "review" and card.get("permission") == "read"
+                and isinstance(source, dict) and source.get("kind") == "remote-pr"):
+            skip |= set(s["artifacts"])
     for path, sha in s["artifacts"].items():
         if path in skip:
             continue
@@ -167,8 +393,7 @@ def mutate(op, s, q, runs, perf=None):
     else:
         from conflux_events import event
         if op == "dispatch":
-            from conflux_routing import select
-            select(s, q, runs, perf=perf)
+            _select_once(s, q, runs, perf, root)
             op = "intent"
         elif op == "intent":
             require("plan" not in q)
@@ -176,14 +401,18 @@ def mutate(op, s, q, runs, perf=None):
         event(op, s, q, runs)
 
 
-def fingerprint(path):
+def fingerprint(path, spec=False):
     p = Path(path)
+    code = "spec_fingerprint_mismatch" if spec else (
+        "artifact_fingerprint_mismatch:" + hashlib.sha256(str(path).encode()).hexdigest()[:12])
     try:
-        ok = p.is_absolute() and p.resolve(strict=True) == p and ".." not in p.parts and p.is_file()
+        resolved = p.resolve(strict=True)
+        ok = (p.is_absolute() and ".." not in p.parts and resolved.is_file()
+              and (spec or resolved == p))
     except (OSError, RuntimeError):
         ok = False
-    require(ok, "artifact_fingerprint_mismatch")
-    return hashlib.sha256(p.read_bytes()).hexdigest()
+    require(ok, code)
+    return hashlib.sha256(resolved.read_bytes()).hexdigest()
 
 
 def save(root, path, data):
@@ -268,7 +497,7 @@ def execute(op, q):
             if op in ("dispatch", "receipt", "accept"):
                 perf = load_perf(root)
             before = digest(s)
-            mutate(op, s, q, runs, perf=perf)
+            mutate(op, s, q, runs, perf=perf, root=root)
             if op == "dispatch":
                 for nd in s["nodes"].values():
                     for at in nd["attempts"]:
@@ -292,6 +521,8 @@ def execute(op, q):
         if guard.seek(0, 2) == 0:
             guard.write(b"initialized")
         result = dict(version=s["version"], epoch=s["epoch"], hash=s["hash"])
+        if op == "freeze" and "warnings" in s:
+            result["warnings"] = list(s["warnings"])
         if op == "dispatch":
             launch_ctx = dict(node=q["node"], attempt=q["attempt"], reserve=q["reserve"],
                               plan=q["plan"], trial=bool(q["plan"].get("trial")))
@@ -389,15 +620,255 @@ def _utf8_streams():
                 pass
 
 
+_V2_OPS = ("replay", "catalog", "preflight", "merge-prefs", "perf", "schema",
+           "freeze", "status", "progress", "handoff", "claim", "checkpoint",
+           "intent", "dispatch", "receipt", "settle", "feedback", "accept",
+           "close", "archive")
+
+_HINT_NODES = ("expected=nodes:{id:card},inputs:single_line_string_or_nonempty_single_line_string_list,"
+               "deps:[prior_node_ids],unlock:accept|receipt,"
+               "source:{kind:remote-pr|local,url:single_line,headSha:optional_40hex} "
+               "goal/output/evidence/risk/permission/domain/difficulty:single_line_string")
+_HINT_QUALIFICATIONS = ("expected=route[agent,profile,model],ability[role,domain,difficulty],"
+                        "tools[],permissions[],risks[],allowed/available/local(bool),"
+                        "pool/channel(label),cost/seconds/quality(number),"
+                        "independent(bool),effort/environment(label),mode(chat|terminal)")
+_HINT_BUDGET = ("expected=budget:{pool:number},stages:{stage:number|{pool:number}},"
+                "coordPool:a_budget_pool_key,actual/coordActual/execActual:number")
+_HINT_DISPATCH = "action=stop_dispatch retry=after_eligibility_change"
+_HINT_MISSING_FIELD = "action=fill_required_field see=conflux_v2_schema"
+_HINT_MISSING_INPUT = "action=pass --input <file> or pipe JSON via stdin (use --input - to force stdin)"
+_FIELD_HINTS = {
+    "contract": "expected=contract:nonempty_string_or_object",
+    "userDirective": "expected=userDirective:single_line_string",
+    "pools": "expected=pools:{pool:{balance,closing,expires}}",
+    "node": "expected=node:a_frozen_node_id",
+    "files": "expected=files:[absolute_paths]",
+    "untrackFiles": "expected=untrackFiles:[absolute_paths]",
+    "externalRef": "expected=externalRef:{url:single_line,headSha:optional_40hex}",
+}
+
+
+def _field_hint(field):
+    base = field.split(".", 1)[0]
+    if base in _FIELD_HINTS:
+        return _FIELD_HINTS[base]
+    if base in ("project", "task", "run", "owner"):
+        return f"expected={base}:short_label"
+    if base in ("title", "next"):
+        return f"expected={base}:single_line_string"
+    return f"expected={base}:valid_value see=conflux_v2_schema"
+
+
+_IDENTITY_FIELDS = ["project", "task"]
+_RUN_FIELDS = ["project", "task", "run"]
+_WRITE_FIELDS = ["project", "task", "run", "owner", "epoch", "version"]
+_CARD_EXAMPLE = dict(goal="goal", inputs="input", output="output", evidence="evidence", risk="low",
+                     permission="read", deps=[], role="make", domain="code", difficulty="M")
+_V2_SCHEMAS = {
+    "freeze": dict(
+        description="freeze a new protocol 2.3 run (confirmed=true required)",
+        required=_RUN_FIELDS + ["owner", "confirmed", "contract", "title", "next", "budget", "nodes", "decisions"],
+        optional=["protocol", "stageBudgets", "coordPool", "qualifications", "parentRun", "parentVersion"],
+        hint=";".join((_HINT_NODES, _HINT_QUALIFICATIONS, _HINT_BUDGET)),
+        example=dict(project="p", task="t", run="r", owner="coord", confirmed=True, contract="contract-text",
+                     title="demo", next="make", decisions=[], budget={"main": 100}, coordPool="main",
+                     nodes={"a": dict(_CARD_EXAMPLE)},
+                     qualifications=[dict(route=["codex", "default", "example"], pool="main", channel="local",
+                                          allowed=True, available=True, local=True,
+                                          ability=["make", "code", "M"], tools=[], permissions=["read"],
+                                          risks=["low"], cost=1, seconds=5, quality=1)])),
+    "dispatch": dict(
+        description="select an eligible candidate and launch once (managed 2.3 routing)",
+        required=_WRITE_FIELDS + ["node", "action", "target", "spec", "authorized", "pools"],
+        optional=["coordPool", "userDirective", "difficulty", "difficultyReason", "paid"],
+        hint=_HINT_DISPATCH,
+        example=dict(project="p", task="t", run="r", owner="coord", epoch=1, version=1, node="a",
+                     action="make", target="out", spec="/absolute/spec.txt", authorized=True,
+                     pools={"main": dict(balance=90, closing=0, expires=4000000000, unmetered=False)})),
+    "receipt": dict(
+        description="record an attempt outcome (done or confirmed absent)",
+        required=_WRITE_FIELDS + ["node", "attempt", "message", "dispatch", "result", "evidence", "stopped"],
+        optional=["actual", "coordActual", "execActual", "executor", "retry"],
+        example=dict(project="p", task="t", run="r", owner="coord", epoch=1, version=1, node="a",
+                     attempt="a1", message="done", dispatch="live1", result="done",
+                     evidence="checked", stopped=True, actual=1)),
+    "accept": dict(
+        description="accept (passed ceremony or waived) or return a node",
+        required=_WRITE_FIELDS + ["node", "state"],
+        optional=["screen", "review", "independent", "reviewerOwner", "reviewSession", "reviewDispatch",
+                  "evidence", "waiveReason", "userConfirmed", "fullVerified", "executor", "externalRef"],
+        example=dict(project="p", task="t", run="r", owner="coord", epoch=1, version=1, node="a",
+                     state="passed", screen=True, review="APPROVE", independent=True, evidence="checked")),
+    "checkpoint": dict(
+        description="advance next/blocker, append a decision, (un)track artifact files",
+        required=_WRITE_FIELDS + ["next"],
+        optional=["blocker", "decision", "files", "untrackFiles"],
+        example=dict(project="p", task="t", run="r", owner="coord", epoch=1, version=1,
+                     next="review", blocker="", files=[])),
+    "status": dict(
+        description="read run state (run optional: lists matching runs)",
+        required=list(_IDENTITY_FIELDS),
+        optional=["run", "private"],
+        example=dict(project="p", task="t", run="r")),
+    "preflight": dict(
+        description="read-only host/policy/catalog diagnostics plus dispatch pool template for a frozen run",
+        required=[],
+        optional=_RUN_FIELDS + ["environment", "agents", "refresh", "ttl"],
+        example=dict(project="p", task="t", run="r")),
+    "close": dict(
+        description="close a run (force=true required while attempts are in flight)",
+        required=list(_WRITE_FIELDS),
+        optional=["force"],
+        example=dict(project="p", task="t", run="r", owner="coord", epoch=1, version=1, force=True)),
+    "archive": dict(
+        description="archive a run (force=true required while attempts are in flight)",
+        required=list(_WRITE_FIELDS),
+        optional=["force"],
+        example=dict(project="p", task="t", run="r", owner="coord", epoch=1, version=1, force=True)),
+    "progress": dict(description="read-only progress table", required=_RUN_FIELDS, optional=[],
+                     example=dict(project="p", task="t", run="r")),
+    "handoff": dict(description="read-only handoff view", required=_RUN_FIELDS, optional=["node"],
+                    example=dict(project="p", task="t", run="r")),
+    "claim": dict(description="claim ownership of a stopped run", required=_WRITE_FIELDS + ["stopped", "reconciled", "new"],
+                  optional=[], example=dict(project="p", task="t", run="r", owner="coord", epoch=1, version=1,
+                                            stopped=True, reconciled=True, new="other")),
+    "intent": dict(description="record a non-Orca intent attempt",
+                   required=_WRITE_FIELDS + ["node", "action", "attempt", "target", "pool", "reserve", "balance", "closing", "expires", "authorized"],
+                   optional=["takeover", "reworkConfirmed", "untrackFiles"],
+                   example=dict(project="p", task="t", run="r", owner="coord", epoch=1, version=1, node="a",
+                                action="make", attempt="a1", target="out", pool="main", reserve=1,
+                                balance=10, closing=0, expires=4000000000, authorized=True)),
+    "settle": dict(description="settle an attempt bill",
+                   required=_WRITE_FIELDS + ["node", "attempt", "bill"],
+                   optional=["actual", "coordActual", "execActual"],
+                   example=dict(project="p", task="t", run="r", owner="coord", epoch=1, version=1,
+                                node="a", attempt="a1", bill="b1", actual=1)),
+    "feedback": dict(description="record node feedback",
+                     required=_WRITE_FIELDS + ["node"],
+                     optional=["draft", "reason", "impact", "state"],
+                     example=dict(project="p", task="t", run="r", owner="coord", epoch=1, version=1, node="a")),
+    "replay": dict(description="offline replay eligibility check", required=[], optional=["role", "domain", "difficulty"],
+                   example={}),
+    "catalog": dict(description="discover and intersect the agent catalog",
+                    required=[], optional=["environment", "agents", "refresh", "ttl", "orcaBin"], example={}),
+    "merge-prefs": dict(description="merge preference documents", required=["base", "override"], optional=[],
+                        example=dict(base={"version": 1, "rules": []}, override={"version": 1, "rules": []})),
+    "perf": dict(description="read perf store or clear a suspension", required=[], optional=["action", "confirmed", "key"],
+                 example={}),
+    "schema": dict(description="print field schema for an op without reading stdin or writing state",
+                   required=[], optional=["target"], example={}),
+}
+
+
+def _schema_payload(target):
+    if target is None:
+        ops = {}
+        for name, entry in _V2_SCHEMAS.items():
+            item = dict(description=entry["description"], required=entry["required"], optional=entry["optional"])
+            if "hint" in entry:
+                item["hint"] = entry["hint"]
+            ops[name] = item
+        return {"ops": ops}
+    entry = _V2_SCHEMAS[target]
+    return {"op": target, "required": entry["required"], "optional": entry["optional"], "example": entry["example"]}
+
+
+def _stdin_timeout_seconds():
+    raw = os.getenv("CONFLUX_V2_STDIN_TIMEOUT")
+    if raw is None:
+        return 5.0
+    try:
+        value = float(raw)
+    except ValueError:
+        return 5.0
+    return value if value >= 0 else 5.0
+
+
+def _read_v2_input(input_path):
+    if input_path is not None:
+        return sys.stdin.read() if str(input_path) == "-" else input_path.read_bytes()
+    stdin = sys.stdin
+    isatty = getattr(stdin, "isatty", None)
+    try:
+        tty = bool(isatty()) if callable(isatty) else False
+    except Exception:
+        tty = False
+    require(not tty, "missing_input")
+    timeout = _stdin_timeout_seconds()
+    if timeout == 0:
+        return stdin.read()
+    try:
+        fd = stdin.fileno()
+    except Exception:
+        return stdin.read()
+    try:
+        import select
+        ready, _, _ = select.select([fd], [], [], timeout)
+    except Exception:
+        return stdin.read()
+    require(bool(ready), "missing_input")
+    return stdin.read()
+
+
+def _runs_snapshot():
+    path = Path.home() / ".local/state/conflux/v2/runs.json"
+    try:
+        if path.is_symlink() or not path.is_file():
+            return {}
+        envelope = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
+        runs = envelope["data"]
+        require(isinstance(runs, dict) and envelope["sha"] == digest(runs))
+        return runs
+    except Exception:
+        return {}
+
+
+def _run_for_preflight(q):
+    if not isinstance(q, dict) or "project" not in q or "task" not in q:
+        return None
+    scope = identity(q)
+    matches = [s for s in _runs_snapshot().values()
+               if isinstance(s, dict) and s.get("scope") == scope
+               and ("run" not in q or s.get("run") == q["run"])]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _preflight_template(state):
+    budget = state.get("budget") if isinstance(state, dict) else None
+    pools = {}
+    if isinstance(budget, dict):
+        for pool in budget:
+            if pool != "stages":
+                pools[pool] = {"balance": None, "closing": 0, "expires": None, "unmetered": False}
+    required = [f"pools.{pool}.{field}" for pool in pools for field in ("balance", "expires")]
+    coord_pool = state.get("coordPool") if isinstance(state, dict) else None
+    return {"pools": pools, "coordPool": coord_pool, "measurementRequired": list(required)}, coord_pool, required
+
+
+class _V2ArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        if "argument op:" in message and "invalid choice" in message:
+            print("reason=unknown_op", file=sys.stderr)
+        super().error(message)
+
+
 def main_v2(argv):
     _utf8_streams()
-    parser = argparse.ArgumentParser(prog="conflux v2")
-    parser.add_argument("op")
+    parser = _V2ArgumentParser(prog="conflux v2")
+    parser.add_argument("op", choices=_V2_OPS)
+    parser.add_argument("target", nargs="?", default=None, choices=tuple(_V2_SCHEMAS),
+                        help="target op (schema only)")
     parser.add_argument("--input", "-f", type=Path)
     args = parser.parse_args(argv)
     op = args.op
+    if op == "schema":
+        print(json.dumps(_schema_payload(args.target), ensure_ascii=True))
+        return 0
+    if args.target is not None:
+        parser.error("reason=unexpected_argument:target")
     try:
-        raw = args.input.read_bytes() if args.input else sys.stdin.read()
+        raw = _read_v2_input(args.input)
         try:
             q = json.loads(raw, object_pairs_hook=unique_fields)
         except ValueError as exc:
@@ -407,11 +878,6 @@ def main_v2(argv):
             digest(q)
         except (TypeError, ValueError):
             raise Reason("invalid_json")
-        if op not in ("replay", "catalog", "preflight", "merge-prefs", "perf",
-                      "freeze", "status", "progress", "handoff", "claim", "checkpoint",
-                      "intent", "dispatch", "receipt", "settle", "feedback", "accept",
-                      "close", "archive"):
-            raise Reason("unknown_op")
         if op == "replay":
             from conflux_routing import replay
             result = replay(q)
@@ -432,10 +898,12 @@ def main_v2(argv):
             cat = discover_catalog(agents, environment=env, refresh=bool(q.get("refresh", False)),
                                    ttl=q.get("ttl"), orca_bin=q.get("orcaBin", "orca"))
             prefs = load_preferences(q)
+            template, coord_pool, measurement = _preflight_template(_run_for_preflight(q))
             result = dict(
                 **host_diagnostics(), policy_routes=list(policy.values()),
                 catalog=intersect_policy(policy, cat, environment=env),
                 preferences_rules=len(prefs["rules"]) if prefs else 0,
+                coordPool=coord_pool, dispatchPoolsTemplate=template, measurementRequired=measurement,
             )
         elif op == "merge-prefs":
             from conflux_adapter import merge_preferences
@@ -470,5 +938,24 @@ def main_v2(argv):
             result = execute(op, q)
         print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=True))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError) as error:
-        parser.error(f"reason={reason(error)}")
+        code = reason(error)
+        if code.startswith("invalid_field:nodes"):
+            print(_HINT_NODES, file=sys.stderr)
+        elif code.startswith("invalid_field:qualifications"):
+            print(_HINT_QUALIFICATIONS, file=sys.stderr)
+        elif code in ("no_eligible_candidate", "dispatch_paused"):
+            print(_HINT_DISPATCH, file=sys.stderr)
+        elif code in ("invalid_field:budget", "invalid_field:actual", "invalid_field:coordActual",
+                      "invalid_field:execActual", "invalid_field:coordPool"):
+            print(_HINT_BUDGET, file=sys.stderr)
+        elif code.startswith(("dep_not_accepted:", "dep_not_done:", "attempt_not_done",
+                              "accept_screen_required", "rework_not_confirmed")):
+            print("action=resolve_dep_or_accept_see_deps_and_unlock", file=sys.stderr)
+        elif code == "missing_input":
+            print(_HINT_MISSING_INPUT, file=sys.stderr)
+        elif code.startswith("missing_field:"):
+            print(_HINT_MISSING_FIELD, file=sys.stderr)
+        elif code.startswith("invalid_field:"):
+            print(_field_hint(code.split(":", 1)[1]), file=sys.stderr)
+        parser.error(f"reason={code}")
     return 0

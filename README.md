@@ -49,7 +49,7 @@ Conflux 是给 Orca 多 Agent 协作用的轻量调度工具：你说清需求�
 | 订阅/免费渠道的日常任务 | 协调 AI 自动选合适的执行者，你不用手选模型 |
 | 低成本渠道 | 资源相近时优先更省的，仍受可用性与门禁约束 |
 | 付费渠道（含 Claude 等） | 默认拒绝；协调者主动提议或意图模糊时先向你确认 |
-| 你本轮显式点名/授权某渠道或模型 | 用户显式授权最高优先级，冻结时用 `userDirective` 直通；仅 `disabled` 与账本记账不可绕过 |
+| 你本轮显式点名/授权某渠道或模型 | 用户显式授权最高优先级，冻结时用 `userDirective` 直通；边界见 [授权决策矩阵](.agents/skills/autonomy/references/authoritative-rules.md#授权决策矩阵)，仅 `disabled` 与账本记账不可绕过 |
 
 日常节奏：提需求 → 对齐方案 → 你拍板 → 实施与独立验收 → 看回执收尾。同一工作区常规切会话优先用 Orca 原生交接，需要长期归档时再用交接单。工作区选型见 [权威规则](.agents/skills/autonomy/references/authoritative-rules.md)。
 
@@ -70,6 +70,10 @@ Conflux 是给 Orca 多 Agent 协作用的轻量调度工具：你说清需求�
 
 `v0.8.0` 是对外发布的发行版号（对应 [CHANGELOG.md](CHANGELOG.md) 的版本条目）；`V2.3` 是内部冻结协议版本（新 Run 默认 `protocol: "2.3"`），两者不是同一计数体系。日常使用无需区分，排查冻结派单问题时以 [V2 参考](.agents/skills/autonomy/references/v2.md) 与 [CLI 契约](docs/cli-contract.md) 为准。
 
+### 便利贴
+
+冻结执行期遇到 gate 停机或第 3 次返工时会追加便利贴，`conflux usage` 显示 `pending_frictions: N` 时由用户按需审阅；规则或 Skill 的改写须另经人工冻结，见 [异常与收口](.agents/skills/autonomy/references/edge-cases.md#冻结执行期便利贴)。
+
 ### 环境变量（显式命令参数优先）
 
 | 变量 | 默认值 / 说明 |
@@ -89,12 +93,14 @@ Conflux 是给 Orca 多 Agent 协作用的轻量调度工具：你说清需求�
 
 ### 冻结派单与旧入口 `conflux dispatch`
 
-冻结任务由协调 AI 自动调用，统一一种写法（不要用 stdin 重定向代替 `--input`）：
+冻结任务由协调 AI 自动调用，推荐始终传 `--input <file>`（不要用 stdin 重定向代替）：
 
 ```sh
 conflux v2 dispatch --input "$REQUEST"
 conflux v2 progress --input "$RUN_KEY"
 ```
+
+省略 `--input` 时：TTY 直接报错 `missing_input` 退出 2；非 TTY 管道等待首字节，超时（`CONFLUX_V2_STDIN_TIMEOUT`，默认 5s，0 不限）同样报错退出 2；显式 `--input -` 强制读 stdin 且无超时。字段不确定先跑 `conflux v2 schema <op>` 查字段，禁翻源码猜。
 
 仅未冻结时可用的旧兼容入口（冻结任务禁用）：`--user-directive` 必须写在 `--` 分隔符之前，内容为用户本轮显式授权的原话；付费路由另须 `--authorize-paid <理由>`。
 

@@ -5,14 +5,13 @@ description: "打磨、冻结和验收协作任务，用于继续推进、深度
 
 # 自主推进
 
-- 协调者仅做 1 条轻量只读核查（如 `git status`），超过 1 条即委派，禁止拆轮规避。仅统计业务仓读取与 shell 核查，控制面命令（`conflux`、`orca orchestration`）不计入。
+- 协调者仅直读 ≤6 个已知文件或执行单条轻量只读核查（如 `git status`）；控制面命令（`conflux`、`orca orchestration`）不计入。扫仓、联网、大批核查、长输出和全量测试首步一律经 Conflux 统一选路派 `dsh`（或合格低风险只读执行者）。Plan Mode 禁止借只读调查名义连跑多轮读仓或 shell。
 - 跨出当前仓库读取系统或应用私有文件、外部工具源码前必须先问用户并获许可。
 - 派单必经 Conflux 统一选路，禁止手拍绕过本地 `preferences.json`。
 - 询问其他模型意见后，严禁原样附和或无依据全盘否定。先核对事实与当前约束，逐条独立判断，向用户明示「采纳 / 收敛后采纳 / 不采纳及理由」。
-- 仅未冻结时，扫仓、联网、大批核查、长输出和全量测试按委托净收益、双向增量成本、缓存复用、风险、工具与时限委派合格只读执行者，不以减少派单为目标。Plan Mode 禁止借只读调查名义连跑多轮读仓或 shell。宿主内置 subagent 仅限单次轻量本地只读且须降档选轻模型（禁默认 inherit 拉主力模型、禁重型 self）；其余多步只读、外部命令或高额度场景直接复用既有 Conflux 选路分流。
+- **未经用户显式许可，禁止在用户不可见处启动任何宿主内置 subagent（无论轻重模型）；所有委派一律经 Conflux 统一选路派出用户可见的 worker。**
 
-0. 继续任务或冻结后先读 [V2](references/v2.md)，按稳定项目和任务查状态，未对账禁止重派。预检：读 `conflux-dispatch`，优先运行 `conflux usage --preflight` 获取路由与用量。
-   首次 Orca 派单前或核对 Orca 参数、恢复流程时，按需运行 `orca skills get orchestration`。
+0. 同消息并行发出（互不依赖，禁止串行等一轮再发下一轮）：读 `conflux-dispatch` 的关键命令块 + 跑 `conflux usage --preflight` 获取路由与用量；仅继续/恢复或冻结后才加读 [V2](references/v2.md)（按稳定项目和任务查状态，未对账禁止重派），全新未冻结任务跳过 v2.md 先出草案。`orca skills get orchestration` 延后到「首次需要拼接 Orca 命令（派单/停机等）前一刻」再跑，首轮查用量/起草/回复不预跑。
 1. 用户明示冻结完整四项契约（且无悬空外写项）前零状态改动，含 `git fetch/pull/switch`。
    未冻结时仅说“按你的下一步来做”或触发本 Skill，仍先出草案。
    需求模糊时先列选项引导拆解，冻结前收口问题清单与最终方案。
@@ -46,7 +45,7 @@ description: "打磨、冻结和验收协作任务，用于继续推进、深度
 - 当前合格交互会话担任唯一协调者，核心七岗位与具体模型解耦；独立语义审查不得由当前协调会话兼任。
 - 扁平派单，worker 禁止再派生。
 - 审写分离。Codex 用硬隔离，AGY 用软约束，Gemini 的 BeforeTool 是可选手动安装示例，保留 Orca hook。
-- **用户显式授权最高优先级**：用户本轮显式点名或授权某渠道/模型（统一涵盖 Claude、Claude Code、Antigravity Opus、`dsh` 等全部通道）时，免二次确认、免不适用额度渠道的币种/金额上限追问、直通跳过 AGY 5h 配比门禁、`dsh` 低风险通道限制及 `avoid`/`restricted` 软偏好：冻结派单用 `userDirective`，未冻结入口用 `--user-directive` / `--authorize-paid`；仅保留 `disabled` 硬拦截与账本记账底线。Claude、Antigravity Opus 与各付费代理默认仍按 `paid` 授权管理（见权威规则）；协调者主动提议或意图模糊时不算授权，仍走 gate。
+- **用户显式授权最高优先级**：用户本轮显式点名或授权 Claude、Claude Code、Antigravity Opus、`dsh` 等通道（免二次确认与币种追问、跳过 AGY 5h 门禁与 `avoid`/`restricted` 软偏好）时，冻结派单用 `userDirective`、未冻结用 `--user-directive` / `--authorize-paid`；各渠道放行边界见 [授权决策矩阵](references/authoritative-rules.md#授权决策矩阵)，仅 `disabled` 硬拦截与账本记账不可绕过，协调者提议不算授权。
 - 上下文阈值按 `min(模型实际可用窗口, 可使用最高档)`，接近上限才考虑压缩或交接，先 checkpoint。会话内禁止切换模型与 effort，保持模式稳定，让 worker 读取大日志或截图并返回摘要。
 - 不在规则或提示词中写“忽略/跳过安全监控”类文案，避免触发 Risk Signal L。
 - 派单与交接只传最小上下文和路径；scratch 记录 Run、Task、Dispatch，运行中续等，恢复时对账防重复派单。

@@ -4,11 +4,17 @@ import os
 import shutil
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from conflux_policy import unique_fields
 from conflux_state import atomic, line, require
 
+# Strong-validation (dispatch) freshness default, preserved for
+# is_entry_fresh/verify_candidate_catalog callers that pass no ttl.
 DEFAULT_TTL = 300
+# Preflight/catalog display default: discovery and intersection reuse a
+# catalog entry for up to 30 minutes unless CONFLUX_CATALOG_TTL overrides.
+PREFLIGHT_TTL = 1800
 
 
 def _grace():
@@ -23,11 +29,11 @@ def _cache_path(explicit=None):
     return Path(env) if env else Path.home() / ".local/state/conflux/v2/catalog_cache.json"
 
 
-def _ttl(explicit=None):
+def _ttl(explicit=None, default=DEFAULT_TTL):
     if explicit is not None:
         return int(explicit)
     raw = os.getenv("CONFLUX_CATALOG_TTL")
-    return int(raw) if raw and raw.isdigit() else DEFAULT_TTL
+    return int(raw) if raw and raw.isdigit() else default
 
 
 def parse_orca_models(raw):
@@ -86,54 +92,75 @@ def _save_cache(cache, cache_path=None):
     atomic(path.parent, path, json.dumps(cache, ensure_ascii=False, sort_keys=True).encode("utf-8"))
 
 
+def _discover_one(agent, environment, cached, ttl_sec, now, orca_bin):
+    """Fetch one agent's catalog entry. Returns (entry, cache_entry) where
+    cache_entry is None when the cache must not be updated for this agent."""
+    cmd = [shutil.which(orca_bin) or orca_bin, "agent", "models", "--agent", agent, "--environment", environment, "--json"]
+    try:
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+        if proc.returncode == 0:
+            parsed = parse_orca_models(proc.stdout)
+            require(parsed["agent"] == agent)
+            parsed["cachedAt"] = int(time.time())
+            parsed["environment"] = environment
+            return parsed, parsed
+        error = f"orca_exit_{proc.returncode}"
+    except subprocess.TimeoutExpired:
+        error = "orca_timeout"
+    except OSError as exc:
+        error = f"{type(exc).__name__}:{exc.errno}"
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        error = f"invalid_catalog:{type(exc).__name__}"
+    # Never expose command arguments, stdout or stderr in diagnostics.
+    if (isinstance(cached, dict) and cached.get("status") == "ok"
+            and cached.get("environment", environment) == environment
+            and (not cached.get("stale") or "staleUntil" in cached)):
+        stale = dict(cached, stale=True, error=error)
+        stamp = cached.get("cachedAt")
+        if type(stamp) in (int, float) and 0 < stamp <= now:
+            deadline = stamp + min(ttl_sec, _ttl()) + _grace()
+            stale["staleUntil"] = min(deadline, cached.get("staleUntil", deadline))
+        if is_entry_fresh(stale, agent, ttl=ttl_sec)[0]:
+            return stale, stale
+        return stale, None
+    return dict(agent=agent, environment=environment, status="unavailable",
+                models=[], error=error), None
+
+
 def discover_catalog(agents, environment="local", cache_path=None, ttl=None, refresh=False, orca_bin="orca"):
-    """Query `orca agent models --json` (read-only, never launches a worker) with local TTL cache."""
+    """Query `orca agent models --json` (read-only, never launches a worker) with local TTL cache.
+
+    ttl=None resolves to the preflight TTL (1800s, or CONFLUX_CATALOG_TTL);
+    pass an explicit ttl to override. Cache misses are fetched concurrently
+    (one thread per pending agent, no background process) while result order,
+    timeout and stale-fallback semantics match the previous serial loop.
+    """
     now = int(time.time())
-    ttl_sec = _ttl(ttl)
+    ttl_sec = _ttl(ttl, PREFLIGHT_TTL)
     cache = load_cache(cache_path)
     changed = False
     result = {}
+    pending = []
     for agent in dict.fromkeys(agents):
-        key = f"{environment}:{agent}"
-        cached = cache.get(key)
+        cached = cache.get(f"{environment}:{agent}")
         if not refresh and not (isinstance(cached, dict) and cached.get("stale")) and is_entry_fresh(cached, agent=agent, now=now, ttl=ttl_sec)[0]:
             result[agent] = cached
-            continue
-        cmd = [shutil.which(orca_bin) or orca_bin, "agent", "models", "--agent", agent, "--environment", environment, "--json"]
-        try:
-            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
-            if proc.returncode == 0:
-                parsed = parse_orca_models(proc.stdout)
-                require(parsed["agent"] == agent)
-                parsed["cachedAt"] = int(time.time())
-                parsed["environment"] = environment
-                cache[key] = parsed
-                result[agent] = parsed
-                changed = True
-                continue
-            error = f"orca_exit_{proc.returncode}"
-        except subprocess.TimeoutExpired:
-            error = "orca_timeout"
-        except OSError as exc:
-            error = f"{type(exc).__name__}:{exc.errno}"
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
-            error = f"invalid_catalog:{type(exc).__name__}"
-        # Never expose command arguments, stdout or stderr in diagnostics.
-        if (isinstance(cached, dict) and cached.get("status") == "ok"
-                and cached.get("environment", environment) == environment
-                and (not cached.get("stale") or "staleUntil" in cached)):
-            stale = dict(cached, stale=True, error=error)
-            stamp = cached.get("cachedAt")
-            if type(stamp) in (int, float) and 0 < stamp <= now:
-                deadline = stamp + min(ttl_sec, _ttl()) + _grace()
-                stale["staleUntil"] = min(deadline, cached.get("staleUntil", deadline))
-            result[agent] = stale
-            if is_entry_fresh(stale, agent, ttl=ttl_sec)[0]:
-                cache[key] = stale
-                changed = True
         else:
-            result[agent] = dict(agent=agent, environment=environment, status="unavailable",
-                                 models=[], error=error)
+            pending.append((agent, cached))
+    if pending:
+        def fetch(item):
+            agent, cached = item
+            entry, cache_entry = _discover_one(agent, environment, cached, ttl_sec, now, orca_bin)
+            return agent, entry, cache_entry
+
+        with ThreadPoolExecutor(max_workers=len(pending)) as pool:
+            fetched = list(pool.map(fetch, pending))
+        for agent, entry, cache_entry in fetched:
+            result[agent] = entry
+            if cache_entry is not None:
+                cache[f"{environment}:{agent}"] = cache_entry
+                changed = True
+    result = {agent: result[agent] for agent in dict.fromkeys(agents)}
     if changed:
         try:
             _save_cache(cache, cache_path)
@@ -162,8 +189,15 @@ def is_entry_fresh(entry, agent=None, now=None, ttl=None):
     return True, None
 
 
-def intersect_policy(policy, catalog, environment="local", now=None, ttl=None):
-    """Exact intersection of policy routes and discovered Orca catalog. Never auto-expands policy."""
+def intersect_policy(policy, catalog, environment="local", now=None, ttl=None, with_unlisted=False):
+    """Exact intersection of policy routes and discovered Orca catalog. Never auto-expands policy.
+
+    By default the unauthorized discovered models are reported only as
+    `discovered_unlisted_count`; pass with_unlisted=True to also include the
+    full `discovered_unlisted` array. ttl=None resolves to the preflight TTL
+    (1800s, or CONFLUX_CATALOG_TTL); explicit ttl overrides.
+    """
+    ttl_sec = _ttl(ttl, PREFLIGHT_TTL)
     routes = list(policy.values()) if isinstance(policy, dict) else list(policy)
     policy_models = {(r["agent"], r["model"]) for r in routes}
     verified = []
@@ -176,7 +210,7 @@ def intersect_policy(policy, catalog, environment="local", now=None, ttl=None):
                                        unmeasured=True, efforts=[]))
             continue
         entry = catalog.get(agent)
-        ok_entry, reason = is_entry_fresh(entry, agent=agent, now=now, ttl=ttl)
+        ok_entry, reason = is_entry_fresh(entry, agent=agent, now=now, ttl=ttl_sec)
         if not ok_entry:
             missing.append(dict(route=[agent, r["profile"], model], reason=reason))
             continue
@@ -195,22 +229,25 @@ def intersect_policy(policy, catalog, environment="local", now=None, ttl=None):
             ))
     unlisted = []
     for agent, entry in catalog.items():
-        if not is_entry_fresh(entry, agent=agent, now=now, ttl=ttl)[0]:
+        if not is_entry_fresh(entry, agent=agent, now=now, ttl=ttl_sec)[0]:
             continue
         for m in entry.get("models", []):
             if isinstance(m, dict) and isinstance(m.get("id"), str) and (agent, m["id"]) not in policy_models:
                 unlisted.append(dict(agent=agent, id=m["id"], label=m.get("label", m["id"]),
                                      efforts=m.get("efforts", []), authorized=False))
-    return dict(
+    result = dict(
         environment=environment,
         diagnostics={agent: dict(error=e["error"], stale=e.get("stale", False),
                                  staleUntil=e.get("staleUntil"))
                      for agent, e in catalog.items() if isinstance(e, dict) and e.get("error")},
         verified=verified,
         default_routes=default_routes,
-        discovered_unlisted=unlisted,
+        discovered_unlisted_count=len(unlisted),
         missing_from_catalog=missing,
     )
+    if with_unlisted:
+        result["discovered_unlisted"] = unlisted
+    return result
 
 
 def verify_candidate_catalog(agent, model, effort, mode, catalog_entry, now=None, ttl=None):
@@ -236,11 +273,16 @@ def verify_candidate_catalog(agent, model, effort, mode, catalog_entry, now=None
     return True, found.get("resolvedModel") or model, None
 
 
-def preflight_info(routes, environment="local", refresh=False, ttl=None, orca_bin="orca"):
-    """Read-only preflight helper for `conflux usage --preflight` with auto TTL discovery."""
+def preflight_info(routes, environment="local", refresh=False, ttl=None, orca_bin="orca", with_unlisted=False):
+    """Read-only preflight helper for `conflux usage --preflight` with auto discovery.
+
+    ttl=None uses the preflight TTL (1800s); with_unlisted=True expands the
+    full discovered_unlisted array instead of only its count.
+    """
     info = dict(policy_routes=routes)
     agents = list(dict.fromkeys(r["agent"] for r in routes))
     if agents:
         catalog = discover_catalog(agents, environment=environment, ttl=ttl, refresh=refresh, orca_bin=orca_bin)
-        info["catalog_intersection"] = intersect_policy(routes, catalog, environment, ttl=ttl)
+        info["catalog_intersection"] = intersect_policy(routes, catalog, environment, ttl=ttl,
+                                                        with_unlisted=with_unlisted)
     return info
