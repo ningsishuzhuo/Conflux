@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from conflux_handoff import exclusive_lock
 from pathlib import Path
 from conflux_policy import unique_fields
-from conflux_state import atomic, require
+from conflux_state import Reason, atomic, require
 
 MIN_SAMPLES = 5
 DEFAULT_TRIAL_RATIO = 0.05
@@ -69,9 +69,13 @@ def _load_perf(root):
     except FileNotFoundError:
         return empty_perf()
     require(path.is_file() and not path.is_symlink())
-    data = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
+    try:
+        data = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
+    except (ValueError, UnicodeDecodeError):
+        raise Reason("perf_corrupted")
     original = json.dumps(data, sort_keys=True, ensure_ascii=False)
-    require(isinstance(data, dict) and data.get("version") in (1, 2) and isinstance(data.get("cells"), dict))
+    require(isinstance(data, dict) and data.get("version") in (1, 2) and isinstance(data.get("cells"), dict),
+            "perf_corrupted")
     data["version"] = 2
     for field, default in (("total_dispatches", 0), ("trial_dispatches", 0), ("trial_spent", 0.0),
                            ("scored_attempts", {}), ("trial_models", {}), ("aliases", {}), ("scored_history", "")):

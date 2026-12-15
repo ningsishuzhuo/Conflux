@@ -19,6 +19,8 @@ def seed_legacy(self, **kw):
 
 class RunTest(unittest.TestCase):
     def setUp(self):
+        os.environ.pop("ORCA_AGENT_SESSION_ID", None)
+        os.environ.pop("CONFLUX_COORD_HANDLE", None)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
@@ -608,6 +610,8 @@ class MainV2InputTests(unittest.TestCase):
         self.assertEqual(json.loads(bare.stdout)["dispatchPoolsTemplate"]["pools"], {})
 
     def setUp(self):
+        os.environ.pop("ORCA_AGENT_SESSION_ID", None)
+        os.environ.pop("CONFLUX_COORD_HANDLE", None)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()

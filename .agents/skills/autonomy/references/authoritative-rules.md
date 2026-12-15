@@ -1,5 +1,7 @@
 # 权威规则
 
+- [工作区选型](#工作区选型) · [AGY 独立审查门禁](#agy-独立审查门禁) · [只读审查与审批副产物](#只读审查与审批副产物) · [Antigravity `update_steps` 任务清单](#antigravity-update_steps-任务清单) · [付费渠道、用户显式授权与 Antigravity Opus 红线](#付费渠道用户显式授权与-antigravity-opus-红线)（含 [授权决策矩阵](#授权决策矩阵)） · [信息可视化分层](#信息可视化分层) · [Orca 原生能力速查](#orca-原生能力速查先探测当前版本支持情况)
+
 ## 工作区选型
 
 冻结时在目标工作区根目录执行 freeze。卡片 current 适用于只读及串行单写，V2 传 `--worktree path:<冻结的真实 cwd>`，协调者严格不写。原生 `--worktree current` 指协调者工作区，冻结派单禁用。仅当 ≥2 个可写 worker 并行修改同一 Git 仓或当前工作区有未提交改动需隔离时，使用 `--worktree new-child`。父级由 Orca 协调端决定，仅支持经本机核对属于冻结目录的专用终端 from。无可验证父级、父级不符或依赖未提交改动而无法保证输入一致时停机，禁止降级原地写。日常禁用无父级 `new-top-level` 和 `orca worktree create --no-parent`；目标分支已有 live worker 时优先 `orca orchestration send` 复用。

@@ -1,5 +1,5 @@
 """Local eligibility, reservation planning and Orca dispatch."""
-import json, math, os, shutil, statistics, subprocess, sys, time
+import json, math, os, re, shutil, statistics, subprocess, sys, tempfile, time
 from uuid import uuid4
 from argparse import Namespace
 from pathlib import Path
@@ -9,12 +9,12 @@ from conflux_adapter import (
 )
 from conflux_catalog import is_entry_fresh, load_cache, verify_candidate_catalog
 from conflux_perf import cell_key, evaluate_cell, trial_allowed, cold_trial_remaining, DEFAULT_COLD_TRIALS
-from conflux_policy import load_routes, unique_fields
+from conflux_policy import load_policy, load_routes, unique_fields
 from conflux_state import require, label, line, workspace
 
 
 def amount(x):
-    require(type(x) in (int, float) and math.isfinite(x) and x >= 0)
+    require(type(x) in (int, float) and math.isfinite(x) and x >= 0, "invalid_field:amount")
     return x
 
 
@@ -44,6 +44,392 @@ def _pool_unit(p):
     return (u or c), True
 
 
+# Sustained HTTP 429 handling: a worker still reporting rate limiting after
+# more than RATE_LIMIT_SUSTAINED_SECONDS gets its specific profile cooled
+# for PROFILE_COOLDOWN_SECONDS, and select() prefers an uncooled sibling
+# profile of the same agent while that cooldown is active.
+PROFILE_COOLDOWN_SECONDS = 300
+RATE_LIMIT_SUSTAINED_SECONDS = 60
+RATE_LIMIT_429_RE = re.compile(
+    r"HTTP\s*429\b|RESOURCE_EXHAUSTED|too many requests", re.I)
+_EPOCH_KEYS = ("ts", "timestamp", "time", "at", "createdAt", "occurredAt", "observedAt")
+_ISO_TS_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
+
+
+def _coerce_epoch(value):
+    """Epoch seconds from a numeric/ISO timestamp value, else None."""
+    if type(value) in (int, float) and math.isfinite(value) and value > 0:
+        number = float(value)
+        if number > 1e15:
+            return number / 1e6
+        if number > 1e12:
+            return number / 1e3
+        return number
+    if isinstance(value, str) and value.strip():
+        text = value.strip()
+        try:
+            return _coerce_epoch(float(text))
+        except ValueError:
+            pass
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?", text):
+            from datetime import datetime, timezone
+            try:
+                parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.timestamp()
+    return None
+
+
+def rate_limit_429_observations(data):
+    """Sorted epoch timestamps of HTTP 429 observations in a payload.
+
+    Observations come from dicts whose text values report rate limiting and
+    which carry a timestamp-ish field, plus ISO timestamps embedded in the
+    rate-limit text itself.  Untimestamped mentions yield no observations:
+    sustained-duration judgement needs a span, never a single mention.
+    """
+    found = []
+
+    def walk(obj):
+        if isinstance(obj, dict):
+            texts = [v for v in obj.values() if isinstance(v, str)]
+            if texts and RATE_LIMIT_429_RE.search("\n".join(texts)):
+                for key in _EPOCH_KEYS:
+                    stamp = _coerce_epoch(obj.get(key))
+                    if stamp is not None:
+                        found.append(stamp)
+                for text in texts:
+                    for raw in _ISO_TS_RE.findall(text):
+                        stamp = _coerce_epoch(raw)
+                        if stamp is not None:
+                            found.append(stamp)
+            for value in obj.values():
+                walk(value)
+        elif isinstance(obj, (list, tuple)):
+            for value in obj:
+                walk(value)
+        elif isinstance(obj, str) and RATE_LIMIT_429_RE.search(obj):
+            for raw in _ISO_TS_RE.findall(obj):
+                stamp = _coerce_epoch(raw)
+                if stamp is not None:
+                    found.append(stamp)
+
+    walk(data)
+    return sorted({int(stamp) for stamp in found})
+
+
+def profile_key(agent, profile):
+    """Cooldown identity for one specific (agent, profile), else None."""
+    if (isinstance(agent, str) and isinstance(profile, str)
+            and agent.strip() and profile.strip()
+            and not agent.strip().startswith("-") and not profile.strip().startswith("-")):
+        return f"{agent.strip()}:{profile.strip()}"
+    return None
+
+
+def _route_part(value):
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def attempt_route(a, card=None):
+    """(agent, profile, model) for an attempt from plan/requested/observed/card."""
+    if not isinstance(a, dict):
+        return (None, None, None)
+    plan = a.get("plan") if isinstance(a.get("plan"), dict) else {}
+    dict_sources = [
+        plan.get("requested") if isinstance(plan.get("requested"), dict) else None,
+        plan.get("route") if isinstance(plan.get("route"), dict) else None,
+        a.get("observed") if isinstance(a.get("observed"), dict) else None,
+        a,
+    ]
+    list_sources = [
+        plan.get("route") if isinstance(plan.get("route"), (list, tuple)) else None,
+        a.get("route") if isinstance(a.get("route"), (list, tuple)) else None,
+        card.get("route") if isinstance(card, dict) else None,
+    ]
+    parts = [None, None, None]
+    for source in dict_sources:
+        if isinstance(source, dict):
+            for idx, key in enumerate(("agent", "profile", "model")):
+                if parts[idx] is None:
+                    parts[idx] = _route_part(source.get(key))
+    for source in list_sources:
+        if isinstance(source, (list, tuple)):
+            for idx in range(min(3, len(source))):
+                if parts[idx] is None:
+                    parts[idx] = _route_part(source[idx])
+    return tuple(parts)
+
+
+def _cooldown_until(rec):
+    if isinstance(rec, dict):
+        for key in ("until", "cooldownUntil", "profileCooldownUntil", "rateLimitUntil", "expiresAt"):
+            stamp = _coerce_epoch(rec.get(key))
+            if stamp is not None:
+                return stamp
+    return _coerce_epoch(rec)
+
+
+def active_profile_cooldowns(runs, now=None):
+    """Map ``agent:profile`` -> cooldown-until for profiles cooled at ``now``.
+
+    Sources, in any run: the run-level ``profileCooldowns`` records written
+    by sustained-429 detection, and per-attempt cooldown fields.  Expired
+    entries never appear.
+    """
+    moment = time.time() if now is None else now
+    active = {}
+
+    def offer(key, until):
+        if key and until is not None and until > moment:
+            active[key] = max(active.get(key, 0), until)
+
+    def offer_rec(key_hint, rec):
+        if isinstance(rec, dict):
+            agent = _route_part(rec.get("agent"))
+            profile = _route_part(rec.get("profile"))
+            key = profile_key(agent, profile)
+            if key is None and isinstance(key_hint, str) and ":" in key_hint:
+                agent, _, profile = key_hint.partition(":")
+                key = profile_key(agent, profile)
+            offer(key, _cooldown_until(rec))
+        else:
+            offer(key_hint, _cooldown_until(rec))
+
+    for s in (runs or {}).values():
+        if not isinstance(s, dict):
+            continue
+        stored = s.get("profileCooldowns")
+        if isinstance(stored, dict):
+            for key_hint, rec in stored.items():
+                offer_rec(key_hint, rec)
+        elif isinstance(stored, list):
+            for rec in stored:
+                offer_rec(None, rec)
+        for node in (s.get("nodes") or {}).values():
+            if not isinstance(node, dict):
+                continue
+            card = node.get("card") if isinstance(node.get("card"), dict) else None
+            for a in node.get("attempts") or []:
+                if not isinstance(a, dict):
+                    continue
+                agent, profile, _model = attempt_route(a, card)
+                key = profile_key(agent, profile)
+                for field in ("rateLimitCooldown", "profileCooldown", "rateLimit429Cooldown"):
+                    rec = a.get(field)
+                    if isinstance(rec, dict):
+                        offer_rec(key, rec)
+                stamp = _coerce_epoch(a.get("profileCooldownUntil"))
+                if stamp is not None:
+                    offer(key, stamp)
+    return active
+
+
+def _measurement_path():
+    """Path used by both read (routing) and write (CLI collection) sides."""
+    return Path(os.environ.get("CONFLUX_POOL_MEASUREMENTS")
+                or Path.home() / ".local/state/conflux/pool_measurements.json")
+
+
+def _validate_measurement_file(path):
+    """Refuse symlinks and >1 MiB files before any read or replace."""
+    absolute = Path(path).absolute()
+    if absolute.is_symlink() or any(p.is_symlink() for p in absolute.parents):
+        raise ValueError("measurement path is a symlink")
+    if absolute.exists() and (not absolute.is_file() or absolute.stat().st_size > 1024 * 1024):
+        raise ValueError("measurement source is not a trusted regular file")
+    return absolute
+
+
+def _atomic_write_measurements(path, data):
+    """Atomically replace a trusted measurements file, refusing symlinks/oversize."""
+    absolute = _validate_measurement_file(path)
+    payload = json.dumps(data, ensure_ascii=True, sort_keys=True).encode("utf-8")
+    if len(payload) > 1024 * 1024:
+        raise ValueError("measurement payload too large")
+    absolute.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".pool-measurements-", dir=absolute.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, absolute)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def collect_pool_measurements(parser, args):
+    """Explicit CLI capture of real pool snapshots; never invents or overrides values."""
+    path = _measurement_path()
+    try:
+        safe_path = _validate_measurement_file(path)
+        current = json.loads(safe_path.read_bytes(), object_pairs_hook=unique_fields)
+        if not isinstance(current, dict):
+            raise ValueError("measurement file is not an object")
+    except FileNotFoundError:
+        current = {}
+    except (OSError, ValueError) as error:
+        parser.error(f"cannot read pool measurements: {error}")
+    # Collection is only a transport for snapshots of pools already configured
+    # in local policy (or routes bound to them); it never registers new pools.
+    try:
+        policy_path = args.policy or Path(os.environ.get("CONFLUX_POLICY")
+                                          or Path.home() / ".config/conflux/policy.json")
+        raw_policy = json.loads(policy_path.read_bytes(), object_pairs_hook=unique_fields)
+        configured = set(raw_policy.get("pools") or {}) | {
+            r["pool"] for r in raw_policy.get("routes", []) if isinstance(r, dict)
+            and isinstance(r.get("pool"), str) and r["pool"].strip()}
+    except (OSError, ValueError, TypeError, AttributeError) as error:
+        parser.error(f"cannot load policy for pool measurements: {error}")
+    updated = dict(current)
+    for raw in args.collect_measurement:
+        if "=" not in raw:
+            parser.error(f"invalid --collect-measurement: {raw}")
+        pool, _, value = raw.partition("=")
+        pool = pool.strip()
+        if not pool:
+            parser.error("invalid --collect-measurement: empty pool name")
+        if pool not in configured:
+            parser.error(f"pool measurement for unconfigured pool: {pool}")
+        try:
+            snapshot = json.loads(value)
+        except ValueError:
+            parser.error(f"invalid --collect-measurement JSON for {pool}")
+        if not isinstance(snapshot, dict) or any(
+                k not in ("balance", "closing", "expires", "available") for k in snapshot):
+            parser.error(f"invalid --collect-measurement fields for {pool}")
+        for field in ("balance", "closing", "expires"):
+            if field in snapshot and not (type(snapshot[field]) in (int, float)
+                                          and math.isfinite(snapshot[field]) and snapshot[field] >= 0):
+                parser.error(f"invalid {field} in --collect-measurement for {pool}")
+        if "available" in snapshot and not isinstance(snapshot["available"], bool):
+            parser.error(f"invalid available in --collect-measurement for {pool}")
+        existing = updated.get(pool)
+        updated[pool] = dict(existing or {}, **snapshot)
+    try:
+        _atomic_write_measurements(path, updated)
+    except (OSError, ValueError) as error:
+        parser.error(f"cannot write pool measurements: {error}")
+    return path.name
+
+
+def _trusted_measurements():
+    path = _measurement_path()
+    try:
+        absolute = path.absolute()
+        if absolute.is_symlink() or any(p.is_symlink() for p in absolute.parents):
+            return {}
+        if not absolute.is_file() or absolute.stat().st_size > 1024 * 1024:
+            return {}
+        data = json.loads(absolute.read_bytes(), object_pairs_hook=unique_fields)
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for pool, snap in data.items():
+        if not isinstance(pool, str) or not pool.strip() or not isinstance(snap, dict):
+            continue
+        clean = {}
+        for field in ("balance", "closing", "expires"):
+            if field in snap and type(snap[field]) in (int, float) and math.isfinite(snap[field]) and snap[field] >= 0:
+                clean[field] = snap[field]
+        if isinstance(snap.get("available"), bool):
+            clean["available"] = snap["available"]
+        out[pool] = clean
+    return out
+
+
+def _policy_pool_trust(pool, measured, routes, pool_cfg):
+    # Trust comes only from local policy: never from agent names the caller
+    # declares inside the pools payload (`measured` is kept for signature
+    # compatibility and deliberately ignored).
+    matched = [r for r in (routes or {}).values() if isinstance(r, dict) and (r.get("pool") or r.get("agent")) == pool]
+    cfg = (pool_cfg or {}).get(pool) if isinstance(pool_cfg, dict) else None
+    configured = isinstance(cfg, dict) or bool(matched)
+    cfg_trusted = isinstance(cfg, dict) and (cfg.get("unmetered") is True or cfg.get("billing") == "low_cost")
+    route_trusted = bool(matched) and all(r.get("unmetered") is True or r.get("billing") == "low_cost" for r in matched)
+    return configured, cfg_trusted or route_trusted
+
+
+def _pool_billing_tier(pool, routes, pool_cfg):
+    """Policy billing tier for a pool: ``paid`` only when every bound route
+    (or the pool config) is paid, so mixed pools never masquerade as paid
+    and a paid-only pool never masquerades as subscription/low-cost."""
+    cfg = (pool_cfg or {}).get(pool) if isinstance(pool_cfg, dict) else None
+    if isinstance(cfg, dict) and isinstance(cfg.get("billing"), str) and cfg["billing"].strip():
+        return cfg["billing"]
+    matched = [r for r in (routes or {}).values()
+               if isinstance(r, dict) and (r.get("pool") or r.get("agent")) == pool]
+    if matched and all(r.get("billing") == "paid" for r in matched):
+        return "paid"
+    if matched and all(r.get("billing") == "low_cost" or r.get("unmetered") is True for r in matched):
+        return "low_cost"
+    if matched and any(r.get("billing") == "paid" for r in matched):
+        return "mixed"
+    if matched and all(r.get("billing") == "subscription" for r in matched):
+        return "subscription"
+    return None
+
+
+def _fill_trusted_pools(q, s, routes, pool_cfg, directive, missing_out=None):
+    raw = q.get("pools")
+    require(raw is None or isinstance(raw, dict), "invalid_field:pools")
+    pools = {}
+    for key, value in (raw or {}).items():
+        pools[label(key, "invalid_field:pools")] = value
+        require(isinstance(value, dict), "invalid_field:pools")
+    managed = isinstance(s, dict) and s.get("protocol") == "2.3"
+    budget = s.get("budget") if isinstance(s, dict) and isinstance(s.get("budget"), dict) else {}
+    required = [k for k in budget if k != "stages"] if managed else list(pools)
+    for pool in required:
+        pools.setdefault(pool, {})
+    measurements = _trusted_measurements()
+    for pool, p in pools.items():
+        configured, trusted = _policy_pool_trust(pool, p, routes, pool_cfg)
+        meas = measurements.get(pool) or {}
+        if p.get("unmetered") is True and not trusted:
+            require(False, "invalid_field:pools.unmetered")
+        if meas:
+            for field in ("balance", "closing", "expires", "available"):
+                if field in meas and p.get(field) is not None and p[field] != meas[field]:
+                    require(False, f"pool_measurement_override_forbidden:{pool}")
+        for field, value in meas.items():
+            if p.get(field) is None:
+                p[field] = value
+        # Tiered measurement: a policy-trusted low-cost/unmetered pool (the
+        # ``dsh`` default pool included) is unmetered whenever its snapshot
+        # is incomplete -- a placeholder ``unmetered=False`` from a dispatch
+        # template must not turn a trusted pool into a missing measurement.
+        # A complete snapshot stays finite (never rewritten to unmetered).
+        if trusted and any(p.get(f) is None for f in ("balance", "closing", "expires")):
+            p["unmetered"] = True
+        if p.get("unmetered") is True or pool not in required:
+            continue
+        for field in ("balance", "closing", "expires"):
+            if p.get(field) is None:
+                # Paid pools stay strictly fail-closed without explicit user
+                # authorization: a missing paid snapshot hard-fails here and
+                # is never deferred into a silent fallback selection.
+                if _pool_billing_tier(pool, routes, pool_cfg) == "paid" and not directive:
+                    require(False, f"missing_measurement:{pool}.{field}")
+                if missing_out is not None:
+                    # Defer (select path): this pool's candidates are simply
+                    # ineligible; an eligible unmetered pool can still win.
+                    # select() re-raises missing_measurement when nothing
+                    # eligible remains, preserving fail-closed totals.
+                    missing_out.setdefault(pool, f"missing_measurement:{pool}.{field}")
+                    break
+                require(False, f"missing_measurement:{pool}.{field}")
+    q["pools"] = pools
+
+
 def _is_cross_pool(a):
     if a.get("coordReserve") is None:
         return False
@@ -57,6 +443,16 @@ def _is_cross_pool(a):
     return c_pool != a["pool"]
 
 
+def _run_closed(s):
+    return isinstance(s, dict) and (
+        s.get("status") in ("closed", "archived")
+        or any(s.get(flag) is True for flag in ("sealed", "archived", "closed")))
+
+
+def _attempt_open(a):
+    return a.get("result") in (None, "unknown", "launching", "running")
+
+
 def _active_pool_holds(runs, pool, p=None, pools=None):
     pool_cfg = pools.get(pool) if isinstance(pools, dict) else None
     if isinstance(p, dict) and p.get("sharedPool") is not None:
@@ -68,19 +464,24 @@ def _active_pool_holds(runs, pool, p=None, pools=None):
     seen_exec = set()
     seen_coord = set()
     for s in runs.values():
+        # Terminal runs never hold pool balance: their unsettled attempts
+        # (e.g. pull_sync-synthesized "done" receipts without actuals) must
+        # not leak reserves forever.
+        if _run_closed(s):
+            continue
         for node in s["nodes"].values():
             role = node.get("card", {}).get("role")
             for a in node["attempts"]:
                 aid = a.get("attempt")
                 is_absent = a.get("result") == "absent"
-                if "actual" not in a and "execActual" not in a and not is_absent:
+                if _attempt_open(a) and "actual" not in a and "execActual" not in a and not is_absent:
                     if aid is None or aid not in seen_exec:
                         a_shared = a["sharedPool"] if a.get("sharedPool") is not None else a["pool"]
                         if a_shared == target_shared:
                             if aid is not None:
                                 seen_exec.add(aid)
                             yield amount(a["reserve"]), role, "exec", a
-                if "actual" not in a and "coordActual" not in a and not is_absent:
+                if _attempt_open(a) and "actual" not in a and "coordActual" not in a and not is_absent:
                     if a.get("coordReserve") is not None and _is_cross_pool(a):
                         if aid is None or aid not in seen_coord:
                             a_coord_shared = a["coordSharedPool"] if a.get("coordSharedPool") is not None else a.get("coordPool")
@@ -129,7 +530,7 @@ def _dedup_coord_reserves(p):
     if not isinstance(items, list):
         return 0.0
     pool_unit, unit_ok = _pool_unit(p)
-    require(unit_ok)
+    require(unit_ok, "unit_mismatch")
     dedup = {}
     for idx, item in enumerate(items):
         if isinstance(item, dict):
@@ -312,7 +713,7 @@ def remaining(pool, p, runs, pools=None, s=None, node_name=None, now=None):
             or amount(p.get("rateLimit429", 0)) > 0:
         return 0
     pool_unit, unit_ok = _pool_unit(p)
-    require(unit_ok)
+    require(unit_ok, "unit_mismatch")
     if unmetered:
         return float("inf")
     active = list(_active_pool_holds(runs, pool, p=p, pools=pools))
@@ -322,7 +723,7 @@ def remaining(pool, p, runs, pools=None, s=None, node_name=None, now=None):
     if isinstance(reserves, dict):
         for uk in ("unit", "currency"):
             if uk in reserves and reserves[uk] is not None:
-                require(pool_unit and reserves[uk] == pool_unit)
+                require(pool_unit and reserves[uk] == pool_unit, "unit_mismatch")
     by_role = {}
     coord_held_inline = 0.0
     for amt, role, kind, a in active:
@@ -436,19 +837,20 @@ def pool_pressure(p, free, now):
 
 
 def replay(q):
-    require(3 <= len(q["smoke"]) <= 5 and all(x is True for x in q["smoke"]))
+    require(3 <= len(q["smoke"]) <= 5 and all(x is True for x in q["smoke"]), "invalid_field:smoke")
     for k in ("channel", "version", "effort", "tools", "role", "domain", "difficulty", "checker"):
         line(q[k])
     rows = q["pairs"]
-    require(any(k.startswith("quality.") for k in q["tolerance"]))
-    require(rows and len({label(r["input"]) for r in rows}) == len(rows))
+    require(any(k.startswith("quality.") for k in q["tolerance"]), "invalid_field:tolerance")
+    require(rows and len({label(r["input"]) for r in rows}) == len(rows), "invalid_field:pairs")
     safe = True
     improvements = []
     for r in rows:
-        require(r["isolated"] is True and r["blind"] is True)
+        require(r["isolated"] is True and r["blind"] is True, "invalid_field:pairs")
         safe &= r["violations"] == [] and r["approved"] is True
         old, new = r["old"], r["new"]
-        require(old.keys() == new.keys() == q["tolerance"].keys() and "seconds" in old)
+        require(old.keys() == new.keys() == q["tolerance"].keys() and "seconds" in old,
+                "invalid_field:pairs")
         better = set()
         for key in old:
             delta = amount(new[key]) - amount(old[key])
@@ -522,17 +924,19 @@ def _pool_agents(pool, measured):
     agents = []
     if "agents" in measured:
         raw = measured["agents"]
-        require(isinstance(raw, list) and all(isinstance(a, str) and a.strip() for a in raw))
+        require(isinstance(raw, list) and all(isinstance(a, str) and a.strip() for a in raw),
+                "invalid_field:agents")
         agents.extend(raw)
     if "agent" in measured and measured["agent"] is not None:
-        require(isinstance(measured["agent"], str) and measured["agent"].strip())
+        require(isinstance(measured["agent"], str) and measured["agent"].strip(), "invalid_field:agent")
         agents.append(measured["agent"])
     profiles = measured.get("profiles")
     if profiles is not None:
-        require(isinstance(profiles, list) and all(isinstance(item, dict) for item in profiles))
+        require(isinstance(profiles, list) and all(isinstance(item, dict) for item in profiles),
+                "invalid_field:profiles")
         for item in profiles:
             if "agent" in item and item["agent"] is not None:
-                require(isinstance(item["agent"], str) and item["agent"].strip())
+                require(isinstance(item["agent"], str) and item["agent"].strip(), "invalid_field:agent")
                 agents.append(item["agent"])
     if not agents:
         agents.append(pool)
@@ -672,7 +1076,7 @@ def candidates_for(q, card, policy, catalog_cache=None, prefs=None, now=None):
         if explicit is not None:
             raise
         return default_candidates(card, q["pools"], policy, catalog_cache=catalog_cache, prefs=prefs, now=now)
-    require(config.is_file() and not config.is_symlink())
+    require(config.is_file() and not config.is_symlink(), "unsafe_state_path")
     catalog = json.loads(config.read_bytes(), object_pairs_hook=unique_fields)
     return catalog["candidates"]
 
@@ -683,23 +1087,26 @@ def local_metadata(*args):
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
     except subprocess.TimeoutExpired as exc:
         raise ValueError("unverified parent") from exc
-    require(result.returncode == 0)
+    require(result.returncode == 0, "unverified_parent")
     data = json.loads(result.stdout, object_pairs_hook=unique_fields)
-    require(data["ok"] is True)
+    require(data["ok"] is True, "unverified_parent")
     return data["result"]
 
 
 def placement(target, mode, sender):
-    require(workspace() == target)
+    require(workspace() == target, "workspace_mismatch")
     selector = "path:" + target["path"]
     if mode == "current":
         return ["--worktree", selector]
     # Orca derives new-child ancestry from the coordinator, never from cwd.
-    require(mode == "new-child" and sender and not sender.startswith("orca_session_id:"))
+    require(mode == "new-child" and sender and not sender.startswith("orca_session_id:"),
+            "unverified_parent")
     terminal = local_metadata("terminal", "show", "--terminal", sender)["terminal"]
     tree = local_metadata("worktree", "show", "--worktree", selector)["worktree"]
-    require(terminal["handle"] == sender and terminal["worktreeId"] == line(tree["id"]))
-    require(tree["path"] == target["path"] and tree["identity"]["executionHostId"] == "local")
+    require(terminal["handle"] == sender and terminal["worktreeId"] == line(tree["id"]),
+            "unverified_parent")
+    require(tree["path"] == target["path"] and tree["identity"]["executionHostId"] == "local",
+            "placement_mismatch")
     return ["--worktree", "new-child", "--repo", "id:" + label(tree["repoId"])]
 
 
@@ -796,14 +1203,24 @@ def select(s, q, runs, perf=None):
     history = node["attempts"]
     spec_hash = fingerprint(q["spec"], spec=True)
     worktree = card.get("worktree", "current")
-    require(not {"cwd", "worktree", "repo", "baseBranch"}.intersection(q))
-    require(q["authorized"] is True and isinstance(s["budget"], dict))
-    require(isinstance(q.get("paid", {}), dict))
-    policy = load_routes(Path(os.getenv("CONFLUX_POLICY") or Path.home() / ".config/conflux/policy.json"))
-    require(not any(k in q for k in ("agent", "profile", "model", "plan", "pool", "reserve", "attempt", "takeover", "catalog")))
+    forbidden = {"cwd", "worktree", "repo", "baseBranch"}.intersection(q)
+    require(not forbidden, f"invalid_field:{sorted(forbidden)[0]}" if forbidden else "invalid_field:dispatch")
+    require(q.get("authorized") is True, "invalid_field:authorized")
+    require(isinstance(s.get("budget"), dict), "invalid_field:budget")
+    require(isinstance(q.get("paid", {}), dict), "invalid_field:paid")
+    policy, pool_cfg = load_policy(Path(os.getenv("CONFLUX_POLICY") or Path.home() / ".config/conflux/policy.json"))
+    inline = [k for k in ("agent", "profile", "model", "plan", "pool", "reserve", "attempt", "takeover", "catalog") if k in q]
+    require(not inline, f"invalid_field:{inline[0]}" if inline else "invalid_field:dispatch")
     now = time.time()
+    # Profiles cooled by a sustained HTTP 429 (see active_profile_cooldowns)
+    # lose to an uncooled sibling profile of the same agent below.
+    cooled_profiles = active_profile_cooldowns(runs, now=now)
+    for key, until in active_profile_cooldowns({"_run": s}, now=now).items():
+        cooled_profiles[key] = max(cooled_profiles.get(key, 0), until)
     directive = q.get("userDirective") or card.get("userDirective")
     require(not directive or (isinstance(directive, str) and directive.strip()), "invalid_field:userDirective")
+    missing_pools = {}
+    _fill_trusted_pools(q, s, policy, pool_cfg, directive, missing_out=missing_pools)
     prefs = load_preferences(q)
     catalog_cache = load_cache()
     # Never let a per-dispatch shortlist mask a configured registry.
@@ -813,27 +1230,28 @@ def select(s, q, runs, perf=None):
     if managed or configured:
         q.pop("candidates", None)
     if managed:
-        require(set(q["pools"]) == set(s["budget"]))
+        require(set(q["pools"]) == set(s["budget"]), "invalid_field:pools")
         if s.get("coordPool"):
-            require(q.get("coordPool", s["coordPool"]) == s["coordPool"])
-        require(not q.get("coordPool") or q["coordPool"] in q["pools"])
+            require(q.get("coordPool", s["coordPool"]) == s["coordPool"], "invalid_field:coordPool")
+        require(not q.get("coordPool") or q["coordPool"] in q["pools"], "invalid_field:coordPool")
         if history and history[-1]["result"] == "done":
             if q.get("difficulty", card["difficulty"]) != card["difficulty"]:
-                require(q["difficulty"] in ("S","M","L","XL"))
+                require(q["difficulty"] in ("S","M","L","XL"), "invalid_field:difficulty")
                 node.setdefault("difficultyHistory", []).append(dict(
                     previous=card["difficulty"], reason=line(q["difficultyReason"])))
                 card["difficulty"] = q["difficulty"]
     q["candidates"] = candidates_for(q, card, policy, catalog_cache=catalog_cache, prefs=prefs, now=now)
     if managed and not configured:
         q["candidates"] = s["qualifications"] or q["candidates"]
-    require(isinstance(q["candidates"], list) and isinstance(card.get("tools", []), list))
+    require(isinstance(q["candidates"], list), "invalid_field:candidates")
+    require(isinstance(card.get("tools", []), list), "invalid_field:nodes.tools")
     if "from" in q:
-        require(not line(q["from"]).startswith("-"))
+        require(not line(q["from"], "invalid_field:from").startswith("-"), "invalid_field:from")
     previous = None
     require(not history or history[-1]["result"] not in ("unknown", "launching"), "inflight_attempt")
     if history and history[-1]["result"] == "absent":
         previous = history[-1]["plan"]
-        require(previous and previous["specHash"] == spec_hash)
+        require(previous and previous["specHash"] == spec_hash, "spec_fingerprint_mismatch")
     coord_pool = q.get("coordPool") or s.get("coordPool")
     coord_cfg = None
     coord_actual = None
@@ -841,7 +1259,7 @@ def select(s, q, runs, perf=None):
     if coord_pool is not None:
         coord_pool = label(coord_pool)
         coord_cfg = q["pools"].get(coord_pool) if isinstance(q.get("pools"), dict) else None
-        if isinstance(coord_cfg, dict) and coord_cfg.get("sharedPoolUnknown") is not True:
+        if isinstance(coord_cfg, dict) and coord_pool not in missing_pools and coord_cfg.get("sharedPoolUnknown") is not True:
             coord_actual = actual_pool_id(coord_pool, coord_cfg)
         else:
             coord_unknown = True
@@ -854,11 +1272,15 @@ def select(s, q, runs, perf=None):
     cost_ledger_rows = None
     from collections import Counter
     rejects = Counter()
-    def reject(reason):
+    reject_details = Counter()
+    def reject(reason, detail=None):
         rejects[reason] += 1
+        if detail:
+            reject_details[f"{reason}.{detail}"] += 1
         return False
     eligible = []
     agy_state = {}
+    missing_hit = None
     for c in q["candidates"]:
         if not isinstance(c.get("route"), list) or len(c["route"]) != 3:
             reject("route"); continue
@@ -866,6 +1288,7 @@ def select(s, q, runs, perf=None):
         if route not in policy or not all(c.get(k) is True for k in ("allowed", "available", "local")):
             reject("route"); continue
         agent, profile, model = route
+        profile_cooled = profile_key(agent, profile) in cooled_profiles
         if not all(isinstance(v, str) and v.strip() and not v.startswith("-") for v in route):
             reject("route"); continue
         if c["ability"] != [card[k] for k in ("role", "domain", "difficulty")]:
@@ -882,29 +1305,32 @@ def select(s, q, runs, perf=None):
         effort = c.get("effort")
         env = label(c.get("environment", "local"))
         mode = c.get("mode")
-        ok_chan, _ = check_channel(agent, model, effort, mode, card, c, policy[route], agy_ready, agy_state,
+        ok_chan, chan_reason = check_channel(agent, model, effort, mode, card, c, policy[route], agy_ready, agy_state,
                                   user_directive=directive)
         if not ok_chan:
-            reject("channel"); continue
+            reject("channel", chan_reason if isinstance(chan_reason, str) else None); continue
         cat_entry = catalog_cache.get(f"{env}:{agent}")
-        ok_cat, resolved_model, _ = verify_candidate_catalog(agent, model, effort, mode, cat_entry, now=now)
+        ok_cat, resolved_model, cat_reason = verify_candidate_catalog(agent, model, effort, mode, cat_entry, now=now)
         if not ok_cat or not isinstance(resolved_model, str):
-            reject("catalog"); continue
+            reject("catalog", cat_reason or "invalid_model"); continue
         pool, channel = label(c["pool"]), label(c["channel"])
         if previous and (channel == previous["channel"] or pool == history[-1]["pool"]
                          or all(policy[route][k] == previous["route"][k] for k in ("agent", "model"))):
             reject("route"); continue
         if pool not in s["budget"] or pool not in q["pools"]:
             reject("pool"); continue
+        if pool in missing_pools:
+            missing_hit = missing_hit or missing_pools[pool]
+            reject("pool"); continue
         p = q["pools"][pool]
         pool_unit, pool_unit_ok = _pool_unit(p)
         if not pool_unit_ok:
             reject("pool"); continue
         if c.get("unit") and c.get("currency") and c["unit"] != c["currency"]:
-            continue
+            reject("unit"); continue
         cand_unit = c.get("currency") or c.get("unit")
         if cand_unit is not None and (not pool_unit or cand_unit != pool_unit):
-            continue
+            reject("unit"); continue
         actual_pool = actual_pool_id(pool, p)
         try:
             pool_free = remaining(pool, p, runs, pools=q["pools"], s=s, node_name=q["node"], now=now)
@@ -917,17 +1343,17 @@ def select(s, q, runs, perf=None):
             free = min(free, stage_free)
         pref_rule = match_preference(prefs, agent, model, effort, card["role"], card["domain"], resolved_model)
         if pref_rule and pref_rule["tier"] == "disabled":
-            continue
+            reject("preference"); continue
         if model == "default" and has_disabled_for_agent(prefs, agent, card["role"], card["domain"]):
-            continue
+            reject("preference"); continue
         if model == "default" and has_tier_for_agent(prefs, agent, "restricted", card["role"], card["domain"]):
-            continue
+            reject("preference"); continue
         default_avoid = (model == "default" and has_avoid_for_agent(prefs, agent, card["role"], card["domain"]))
         if pref_rule:
             if pref_rule["tier"] == "avoid" and q.get("allowAvoid") is False and not directive:
-                continue
+                reject("preference"); continue
             if "modes" in pref_rule and (mode is None or mode not in pref_rule["modes"]) and not directive:
-                continue
+                reject("preference"); continue
             if pref_rule["tier"] == "restricted" and not directive:
                 grant = q.get("restrictedAuthorized", q.get("paid"))
                 scope = dict(authorized=True, run=s["run"], node=q["node"], owner=s["owner"],
@@ -936,23 +1362,41 @@ def select(s, q, runs, perf=None):
                 if not isinstance(grant, dict) or any(
                         k not in grant or type(grant[k]) is not type(v) or grant[k] != v
                         for k, v in scope.items()):
-                    continue
+                    reject("preference"); continue
         if default_avoid and q.get("allowAvoid") is False and not directive:
-            continue
+            reject("preference"); continue
         if pref_rule and pref_rule.get("requirePaid") and policy[route]["billing"] != "paid":
-            continue
+            reject("paid"); continue
         paid = policy[route]["billing"] == "paid"
         grant = q.get("paid", {})
-        if paid and (type(grant.get("version")) is not int or type(grant.get("epoch")) is not int
-                     or grant.get("authorized") is not True or grant.get("node") != q["node"]
-                     or grant.get("run") != s["run"] or grant.get("epoch") != s["epoch"]
-                     or grant.get("route") != list(route) or grant.get("channel") != channel
-                     or grant.get("owner") != s["owner"] or grant.get("version") != s["version"]
-                     or not isinstance(grant.get("purpose"), str) or not grant["purpose"].strip()
-                     or not isinstance(p.get("currency"), str) or not p["currency"].strip()
-                     or ("expires" in grant and amount(grant["expires"]) <= now)
-                     or grant.get("currency") != p["currency"]):
-            continue
+        if paid and not directive:
+            paid_bad = None
+            if grant.get("authorized") is not True:
+                paid_bad = "missing_authorized"
+            elif type(grant.get("version")) is not int or grant.get("version") != s["version"]:
+                paid_bad = "version_mismatch"
+            elif type(grant.get("epoch")) is not int or grant.get("epoch") != s["epoch"]:
+                paid_bad = "epoch_mismatch"
+            elif grant.get("node") != q["node"]:
+                paid_bad = "node_mismatch"
+            elif grant.get("run") != s["run"]:
+                paid_bad = "run_mismatch"
+            elif grant.get("owner") != s["owner"]:
+                paid_bad = "owner_mismatch"
+            elif grant.get("route") != list(route):
+                paid_bad = "route_mismatch"
+            elif grant.get("channel") != channel:
+                paid_bad = "channel_mismatch"
+            elif not isinstance(grant.get("purpose"), str) or not grant["purpose"].strip():
+                paid_bad = "missing_purpose"
+            elif not isinstance(p.get("currency"), str) or not p["currency"].strip():
+                paid_bad = "missing_pool_currency"
+            elif "expires" in grant and amount(grant["expires"]) <= now:
+                paid_bad = "grant_expired"
+            elif grant.get("currency") != p["currency"]:
+                paid_bad = "currency_mismatch"
+            if paid_bad is not None:
+                reject("paid", paid_bad); continue
         if any(
             (a["pool"] == pool or (a.get("sharedPool") or a["pool"]) == actual_pool)
             and ((a.get("plan") or {}).get("currency") is not None)
@@ -960,23 +1404,23 @@ def select(s, q, runs, perf=None):
             and (a.get("plan") or {}).get("currency") != pool_unit
             for a in attempts({"run": s})
         ):
-            continue
+            reject("currency"); continue
         if paid and any(a["pool"] == pool and (a.get("plan") or {}).get("currency") != p["currency"]
                         for a in attempts({"run": s})):
-            continue
+            reject("currency"); continue
         seconds = amount(c["seconds"])
         coord_seconds = amount(c.get("coordSeconds", 0))
         total_seconds = seconds + coord_seconds
         if total_seconds > amount(card.get("deadline", total_seconds)) or amount(c["quality"]) < amount(card.get("minimum", 0)):
-            continue
+            reject("capability"); continue
         failure = amount(c.get("failure", 0))
-        require(failure <= 1)
+        require(failure <= 1, "invalid_field:failure")
         weights = {amount(item["costWeight"]) for item in p.get("profiles", [])
                    if item.get("model") == model and "costWeight" in item
                    and item.get("agent", p.get("agent", pool)) == agent}
-        require(len(weights) <= 1)
+        require(len(weights) <= 1, "invalid_field:costWeight")
         weight = next(iter(weights), 1)
-        require(weight > 0)
+        require(weight > 0, "invalid_field:costWeight")
         weight_source = "static"
         if cost_calibrate_requested or p.get("costCalibrate") is True:
             if cost_ledger_rows is None:
@@ -1004,48 +1448,53 @@ def select(s, q, runs, perf=None):
         coord_expected = round(max(0.0, coord_base - coord_deduct), 6)
         expected = round(exec_expected + coord_expected, 6)
         hold = amount(c.get("reserve", expected))
-        if not 0 < expected <= hold or (paid and hold > amount(grant.get("cap", 0))):
-            continue
+        if not 0 < expected <= hold:
+            reject("budget", "invalid_hold"); continue
+        if paid and (not directive or "cap" in grant) and hold > amount(grant.get("cap", 0)):
+            reject("budget", "cap_exceeded"); continue
         is_cross_coord = False
         exec_hold = hold
         coord_hold = 0.0
         coord_unit = pool_unit
         if coord_pool is not None and coord_expected > 0:
+            if coord_pool in missing_pools:
+                missing_hit = missing_hit or missing_pools[coord_pool]
+                reject("pool"); continue
             if not isinstance(coord_cfg, dict):
-                continue
+                reject("pool"); continue
             c_unit, c_unit_ok = _pool_unit(coord_cfg)
             if not c_unit_ok:
-                continue
+                reject("pool"); continue
             cand_coord_unit = c.get("coordCurrency") or c.get("coordUnit")
             if c.get("coordUnit") and c.get("coordCurrency") and c["coordUnit"] != c["coordCurrency"]:
-                continue
+                reject("currency"); continue
             if cand_coord_unit is not None and (not c_unit or cand_coord_unit != c_unit):
-                continue
+                reject("currency"); continue
             if actual_pool != coord_actual:
                 if (pool_unit or c_unit) and pool_unit != c_unit:
-                    continue
+                    reject("currency"); continue
                 if coord_pool not in s["budget"]:
-                    continue
+                    reject("pool"); continue
                 try:
                     coord_pool_free = remaining(coord_pool, coord_cfg, runs, pools=q["pools"], s=s, node_name=q["node"], now=now)
                 except ValueError:
-                    continue
+                    reject("pool"); continue
                 coord_spent = sum(_attempt_pool_spent(a, coord_pool) for a in attempts({"run": s}))
                 coord_avail = min(coord_pool_free, amount(s["budget"][coord_pool]) - coord_spent)
                 coord_stage_free = stage_budget_remaining(s, q["node"], coord_pool, pools=q["pools"], p=coord_cfg)
                 if coord_stage_free is not None:
                     coord_avail = min(coord_avail, coord_stage_free)
                 if coord_expected > coord_avail:
-                    continue
+                    reject("pool"); continue
                 cap_rem = stage_cap_remaining(s, q["node"], pool=pool, pools=q["pools"], p=p)
                 if cap_rem is not None and hold > cap_rem:
-                    continue
+                    reject("budget"); continue
                 is_cross_coord = True
                 coord_hold = coord_expected
                 exec_hold = round(max(0.0, hold - coord_hold), 6)
                 coord_unit = c_unit
         if free <= 0 or exec_hold > free:
-            continue
+            reject("pool", f"insufficient_free(free={round(free, 4)},hold={round(exec_hold, 4)})"); continue
         model_version = "unmeasured-default" if model == "default" else (
             c.get("modelVersion") or resolved_model or "unknown")
         is_trial = bool(c.get("trial", False))
@@ -1056,25 +1505,25 @@ def select(s, q, runs, perf=None):
             # An unspecified mode overlaps both concrete runtime modes.
             overlapping = (None,) if mode else ("chat", "terminal")
             if any(not evaluate_cell(perf, cell_key(*identity, other))[0] for other in overlapping):
-                continue
+                reject("perf"); continue
             ck = cell_key(*identity, mode)
             ok_perf, perf_delta, perf_tag = evaluate_cell(perf, ck)
             if not ok_perf:
-                continue
+                reject("perf"); continue
         if is_trial:
             trial_route = dict(policy[route], model=resolved_model)
             if paid or model == "default" or perf is None:
-                continue
+                reject("trial"); continue
             cold_trials = q.get("trialColdStartCount", DEFAULT_COLD_TRIALS)
             if type(cold_trials) is not int or not 0 < cold_trials <= DEFAULT_COLD_TRIALS:
-                continue
+                reject("trial"); continue
             if not cold_trial_remaining(perf, trial_route, cold_trials):
                 # Billing-only input selects trial_allowed's global ratio gate.
                 trial_route = {"billing": trial_route["billing"]}
             if not trial_allowed(perf, card, trial_route, hold,
                                  max_ratio=q.get("trialMaxRatio", 0.05),
                                  trial_budget=q.get("trialBudget"), cold_trials=cold_trials):
-                continue
+                reject("trial"); continue
         trend_info = trend_assessment(p, max(0.0, pool_free), now)
         pressure, pressure_tag = trend_info["pressure"], trend_info["tag"]
         same_pool_penalty = 0.0
@@ -1116,20 +1565,39 @@ def select(s, q, runs, perf=None):
         if is_cross_coord and coord_unit is not None:
             plan["coordCurrency"] = coord_unit
         if paid:
-            plan.update(cap=grant["cap"], purpose=line(grant["purpose"]))
+            cap_val = grant["cap"] if "cap" in grant else hold
+            purpose_val = (line(grant["purpose"])
+                           if isinstance(grant.get("purpose"), str) and grant["purpose"].strip()
+                           else line(f"userDirective:{directive}"))
+            plan.update(cap=cap_val, purpose=purpose_val)
         eligible.append(dict(
             paid=paid, tier=tier, priority=priority, expected=expected, free=free, pool_free=max(0.0, pool_free),
             pressure=pressure, pressure_tag=pressure_tag, same_pool_penalty=same_pool_penalty,
             same_pool_tag=same_pool_tag, perf_delta=perf_delta, perf_tag=perf_tag,
             cache_credit=cache_credit, is_trial=is_trial, seconds=total_seconds, route=route,
+            profile_cooled=profile_cooled,
             effort=effort, channel=channel, env=env, pool=pool, actual_pool=actual_pool,
             coord_expected=coord_expected, is_cross_coord=is_cross_coord,
             exec_hold=exec_hold, coord_hold=coord_hold, coord_actual=coord_actual,
             plan=plan, hold=hold, p=p,
         ))
+    if eligible:
+        # Prefer an uncooled sibling profile of the same agent over a cooled
+        # one (e.g. claude/yunshu cooled -> claude/beichen), whatever the
+        # cost ranking says; a cooled profile with no uncooled sibling stays
+        # as the fallback so a fully-cooled agent never deadlocks dispatch.
+        uncooled_agents = {item["route"][0] for item in eligible if not item["profile_cooled"]}
+        if uncooled_agents:
+            eligible = [item for item in eligible
+                        if not item["profile_cooled"] or item["route"][0] not in uncooled_agents]
     if not eligible:
+        if missing_hit is not None:
+            require(False, missing_hit)
         summary = ",".join(f"{k}:{v}" for k, v in sorted(rejects.items()))
         print("rejected=" + (summary or "none"), file=sys.stderr)
+        if reject_details:
+            detail_summary = ",".join(f"{k}:{v}" for k, v in sorted(reject_details.items()))
+            print("rejected_detail=" + detail_summary, file=sys.stderr)
     require(eligible, "no_eligible_candidate")
     has_preferred = any(item["tier"] == "preferred" for item in eligible)
     ranked = []
@@ -1157,6 +1625,8 @@ def select(s, q, runs, perf=None):
             reasons.append("实绩调优")
         if item["same_pool_tag"]:
             reasons.append(item["same_pool_tag"])
+        if item["profile_cooled"]:
+            reasons.append("429冷却兜底")
         reasons.append(item["pressure_tag"])
         item["plan"]["reason"] = "·".join(reasons[:3])
         score_denom = item["pool_free"] if item["pool_free"] > 0 else item["free"]
@@ -1177,12 +1647,14 @@ def select(s, q, runs, perf=None):
     plan["selection"] = dict(count=count, source=source, basis=reason, warning=warning,
                              difficulty=card["difficulty"])
     plan["reason"] = "·".join(filter(None, [str(count)+"候选", source, reason, warning, plan["reason"]]))
+    plan["role"] = card["role"]
     plan["title"] = {"make":"制作","verify":"核验","review":"独审","design":"设计",
                      "research":"调研","operate":"操作"}.get(card["role"],"协调") + "-" + str(list(s["nodes"]).index(q["node"])+1)
     plan["workspace"] = s["workspace"]
     plan["placement"] = placement(s["workspace"], worktree, q.get("from"))
     q.update(attempt=uuid4().hex, plan=plan, pool=score[-1], sharedPool=chosen_shared,
-             reserve=exec_hold, balance=p.get("balance"), closing=p.get("closing"), expires=p.get("expires"),
+             reserve=exec_hold, balance=p.get("balance"), closing=p.get("closing"),
+             expires=p.get("expires") if p.get("expires") is not None else q.get("expires"),
              takeover=previous is not None)
     # Only the selected plan can supply derived reservation identity.
     for key in ("coordPool", "coordSharedPool", "coordReserve"):
@@ -1195,40 +1667,140 @@ def select(s, q, runs, perf=None):
         q["coordReserve"] = chosen_coord
 
 
-def launch(q):
+def pull_sync(s, environment=None, timeout=15, runner=None, **kw):
+    """Lazy re-export of the Orca pull-sync derivation (see conflux_events)."""
+    from conflux_events import pull_sync as _pull_sync
+
+    return _pull_sync(s, environment, timeout=timeout, runner=runner, **kw)
+
+
+sync_from_orca = pull_sync
+derive_receipts = pull_sync
+sync_receipts = pull_sync
+pull_receipts = pull_sync
+sync_run = pull_sync
+
+
+_TRANSIENT_LAUNCH_RE = re.compile(
+    r"\b(?:429|502|503|504)\b|too many requests|bad gateway|service unavailable"
+    r"|gateway timeout|timed?\s*out|outcome_unknown", re.I)
+_REQUEST_ID_RE = re.compile(r"[\w.-]{1,128}")
+
+
+def _walk_dicts(obj):
+    if isinstance(obj, dict):
+        yield obj
+        for value in obj.values():
+            yield from _walk_dicts(value)
+    elif isinstance(obj, (list, tuple)):
+        for value in obj:
+            yield from _walk_dicts(value)
+
+
+def _extract_request_id(data):
+    for node in _walk_dicts(data):
+        for key in ("requestId", "request_id", "retryRequestId"):
+            value = node.get(key)
+            if isinstance(value, str) and value.strip() and not value.startswith("-"):
+                return value.strip()
+    return None
+
+
+def _extract_dispatch_id(data):
+    for node in _walk_dicts(data):
+        for key in ("dispatchId", "dispatch_id"):
+            value = node.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
+def _extract_request_status(data):
+    """Normalize request-show status to completed/pending/absent, else None."""
+    for node in _walk_dicts(data):
+        if node.get("present") is False or node.get("exists") is False:
+            return "absent"
+        for key in ("status", "state", "outcome", "requestStatus"):
+            value = node.get(key)
+            if not isinstance(value, str):
+                continue
+            text = value.strip().lower()
+            if text in ("completed", "complete", "succeeded", "success", "done", "ok"):
+                return "completed"
+            if text in ("absent", "not_found", "notfound", "not found", "missing", "never_arrived"):
+                return "absent"
+            if text in ("pending", "running", "in_progress", "in-progress"):
+                return "pending"
+    return None
+
+
+def _request_show(request_id, env):
+    """Read-only request-show probe; (status, dispatchId) or (None, None) if unknown.
+
+    Real Orca semantics: ``completed`` means the mutation landed (replay with
+    ``--retry-request`` instead of starting a second one), ``pending`` means
+    still running/outcome unrecorded, ``absent`` means no receipt is held.
+    Absent is not proof nothing happened, so callers may only retry through
+    ``--retry-request <id>`` (an idempotent replay), never as a fresh start,
+    and any failure here must fail closed as unknown -- never blind-retry.
+    """
+    if not isinstance(request_id, str) or not _REQUEST_ID_RE.fullmatch(request_id):
+        return None, None
+    cmd = [shutil.which("orca") or "orca", "orchestration", "request-show",
+           "--request", request_id, "--environment", env, "--json"]
+    try:
+        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    except Exception:
+        return None, None
+    if getattr(result, "returncode", 1) != 0:
+        return None, None
+    try:
+        data = json.loads(result.stdout, object_pairs_hook=unique_fields)
+    except Exception:
+        return None, None
+    return _extract_request_status(data), _extract_dispatch_id(data)
+
+
+def _is_operate_launch(q):
+    plan = q.get("plan") if isinstance(q.get("plan"), dict) else {}
+    route = plan.get("route") if isinstance(plan.get("route"), dict) else {}
+    card = plan.get("card") if isinstance(plan.get("card"), dict) else {}
+    return any(value == "operate" for value in
+               (q.get("action"), q.get("role"), plan.get("role"), plan.get("action"),
+                route.get("role"), card.get("role")))
+
+
+def _launch_retry_delay(attempt):
+    try:
+        base = float(os.environ.get("CONFLUX_LAUNCH_RETRY_DELAY", "1"))
+    except (TypeError, ValueError):
+        base = 1.0
+    if not math.isfinite(base) or base < 0:
+        base = 1.0
+    return min(base * (2 ** attempt), 30.0)
+
+
+def _is_transient_launch(result):
+    parts = []
+    for raw in (getattr(result, "stdout", None), getattr(result, "stderr", None)):
+        if isinstance(raw, bytes):
+            parts.append(raw.decode("utf-8", "replace"))
+        elif isinstance(raw, str):
+            parts.append(raw)
+    return bool(_TRANSIENT_LAUNCH_RE.search("\n".join(parts)))
+
+
+def _launch_receipt_dispatch(result, q, route, ledger):
     from conflux import append_receipt
     from conflux_usage import utc
-    from conflux_state import fingerprint
-    plan = q["plan"]
-    route = plan["route"]
-    require(fingerprint(q["spec"], spec=True) == plan["specHash"], "spec_fingerprint_mismatch")
-    require(q["expires"] > time.time())
-    cmd = [shutil.which("orca") or "orca", "orchestration", "worker-start", "--agent", route["agent"]]
-    if route["model"] != "default":
-        cmd += ["--model", route["model"]]
-    if plan.get("effort"):
-        require(route["model"] != "default")
-        cmd += ["--effort", label(plan["effort"])]
-    if route["keep_open_default"]:
-        cmd.append("--keep-open")
-    if "from" in q:
-        sender = line(q["from"])
-        require(not sender.startswith("-"))
-        cmd += ["--from", sender]
-    require(plan["placement"] == placement(plan["workspace"], plan["worktree"], q.get("from")))
-    env = label(plan.get("environment", "local"))
-    cmd += ["--task-title", plan.get("title","Conflux"), "--spec-file", q["spec"], *plan["placement"], "--environment", env, "--json"]
-    ledger = Path(os.getenv("CONFLUX_LEDGER") or Path.home() / ".local/state/conflux/ledger.jsonl")
-    ledger.parent.mkdir(parents=True, exist_ok=True)
     try:
-        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
-    except subprocess.TimeoutExpired as exc:
-        raise ValueError("unknown dispatch") from exc
-    require(result.returncode == 0)
-    data = json.loads(result.stdout, object_pairs_hook=unique_fields)
-    require(data.get("ok", True) is True and data.get("success", True) is True and not data.get("error"))
+        data = json.loads(result.stdout, object_pairs_hook=unique_fields)
+    except ValueError:
+        require(False, "invalid_launch_receipt")
+    require(isinstance(data, dict) and data.get("ok", True) is True and data.get("success", True) is True and not data.get("error"), "invalid_launch_receipt")
     sources = [x for x in (data, data.get("result")) if isinstance(x, dict)]
     ids = {x["dispatchId"] for x in sources if "dispatchId" in x}
+    require(len(ids) == 1 and isinstance(next(iter(ids), None), str), "invalid_launch_receipt")
     dispatch, = ids
     label(dispatch)
     observed = {}
@@ -1251,3 +1823,87 @@ def launch(q):
         q["observed"] = observed
     append_receipt(ledger, result.stdout, utc(None), route)
     return dispatch
+
+
+def launch(q):
+    from conflux import append_receipt
+    from conflux_usage import utc
+    from conflux_state import fingerprint
+    plan = q["plan"]
+    route = plan["route"]
+    require(fingerprint(q["spec"], spec=True) == plan["specHash"], "spec_fingerprint_mismatch")
+    expires = q.get("expires")
+    if expires is None:
+        pools = q.get("pools") if isinstance(q.get("pools"), dict) else {}
+        pool_cfg = pools.get(q.get("pool"))
+        require(isinstance(pool_cfg, dict) and pool_cfg.get("unmetered") is True, "missing_expires")
+    else:
+        require(type(expires) in (int, float) and math.isfinite(expires), "invalid_field:expires")
+        require(expires > time.time(), "expires_expired")
+    cmd = [shutil.which("orca") or "orca", "orchestration", "worker-start", "--agent", route["agent"]]
+    if route["model"] != "default":
+        cmd += ["--model", route["model"]]
+    if plan.get("effort"):
+        require(route["model"] != "default", "invalid_effort")
+        cmd += ["--effort", label(plan["effort"])]
+    if route["keep_open_default"]:
+        cmd.append("--keep-open")
+    if "from" in q:
+        sender = line(q["from"])
+        require(not sender.startswith("-"), "invalid_field:from")
+        cmd += ["--from", sender]
+    require(plan["placement"] == placement(plan["workspace"], plan["worktree"], q.get("from")), "placement_mismatch")
+    env = label(plan.get("environment", "local"))
+    cmd += ["--task-title", plan.get("title","Conflux"), "--spec-file", q["spec"], *plan["placement"], "--environment", env, "--json"]
+    ledger = Path(os.getenv("CONFLUX_LEDGER") or Path.home() / ".local/state/conflux/ledger.jsonl")
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    # Idempotency: operate (external-write) nodes are never auto-retried.
+    # Other nodes retry at most twice on transient failures, and only after
+    # request-show proves the first attempt did not land (absent) -- the
+    # retry replays via --retry-request, never as a fresh blind start.  A
+    # failed/ambiguous request-show fails closed as launch_timeout_unknown,
+    # keeping the attempt unknown for manual reconciliation.
+    operate = _is_operate_launch(q)
+    request_id = q.get("launchRequestId")
+    if not isinstance(request_id, str) or not _REQUEST_ID_RE.fullmatch(request_id):
+        request_id = "conflux-" + uuid4().hex
+    q["launchRequestId"] = request_id
+    max_tries = 1 if operate else 3
+    for attempt in range(max_tries):
+        try:
+            result = subprocess.run(cmd if attempt == 0 else cmd + ["--retry-request", request_id],
+                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            if operate:
+                require(False, "launch_timeout_unknown")
+            status, landed = _request_show(request_id, env)
+            if status == "completed" and landed:
+                label(landed)
+                return landed
+            if status == "absent" and attempt + 1 < max_tries:
+                time.sleep(_launch_retry_delay(attempt))
+                continue
+            require(False, "launch_timeout_unknown")
+        if result.returncode == 0:
+            return _launch_receipt_dispatch(result, q, route, ledger)
+        code = result.returncode if isinstance(result.returncode, int) and 1 <= result.returncode <= 255 else 255
+        if operate or not _is_transient_launch(result):
+            require(False, f"orca_exit_{code}")
+        try:
+            failed_data = json.loads(result.stdout, object_pairs_hook=unique_fields)
+        except Exception:
+            failed_data = None
+        failed_id = _extract_request_id(failed_data) or request_id
+        request_id = failed_id
+        q["launchRequestId"] = failed_id
+        status, landed = _request_show(failed_id, env)
+        if status == "completed" and landed:
+            label(landed)
+            return landed
+        if status == "absent":
+            if attempt + 1 < max_tries:
+                time.sleep(_launch_retry_delay(attempt))
+                continue
+            require(False, f"orca_exit_{code}")
+        require(False, "launch_timeout_unknown")
+    require(False, "launch_timeout_unknown")

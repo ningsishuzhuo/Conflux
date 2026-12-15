@@ -70,8 +70,11 @@ class CatalogSlimAndTtlTests(unittest.TestCase):
         self.assertTrue(all(m['authorized'] is False for m in result['discovered_unlisted']))
         self.assertEqual(len(result['verified']), 1)
 
-    def test_preflight_ttl_1800_while_strong_validation_keeps_300(self):
-        from conflux_catalog import intersect_policy, is_entry_fresh, verify_candidate_catalog
+    def test_preflight_ttl_aligned_with_default_300_and_explicit_ttl_still_works(self):
+        from conflux_catalog import (DEFAULT_TTL, PREFLIGHT_TTL, intersect_policy,
+                                     is_entry_fresh, verify_candidate_catalog)
+        self.assertEqual(PREFLIGHT_TTL, DEFAULT_TTL)
+        self.assertEqual(DEFAULT_TTL, 300)
         ts = int(time.time())
         entry = fresh_entry('codex', [dict(id='m-a', resolvedModel='m-a', efforts=['high'],
                                            chatEfforts=[], effortsKnown=True,
@@ -79,8 +82,8 @@ class CatalogSlimAndTtlTests(unittest.TestCase):
         aged = {'codex': entry}
         with patch.dict(os.environ, {}, clear=True):
             preflight = intersect_policy(self.routes(), aged, now=ts)
-            self.assertEqual(len(preflight['verified']), 1)
-            self.assertEqual(preflight['missing_from_catalog'], [])
+            self.assertEqual(preflight['verified'], [])
+            self.assertEqual(preflight['missing_from_catalog'][0]['reason'], 'catalog_expired')
             ok, _, reason = verify_candidate_catalog('codex', 'm-a', 'high', 'terminal', entry, now=ts)
             self.assertFalse(ok)
             self.assertEqual(reason, 'catalog_expired')

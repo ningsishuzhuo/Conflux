@@ -3,7 +3,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from conflux_policy import preflight; from conflux_catalog import preflight_info; from conflux_safety_monitor import agy_coordinator, agy_safety_monitor; from conflux_token_gate import token_gate, windows_sources
+from conflux_policy import preflight; from conflux_catalog import preflight_info; from conflux_routing import collect_pool_measurements; from conflux_safety_monitor import agy_coordinator, agy_safety_monitor; from conflux_token_gate import token_gate, windows_sources
 
 
 DATA_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError)
@@ -104,7 +104,9 @@ def usage(argv, ledger=None, windows_wrapper=False, policy_loader=None):
     parser.add_argument("--agy-log-dir", action="append", type=Path, default=[])
     parser.add_argument("--preflight", action="store_true"); parser.add_argument("--policy", type=Path); parser.add_argument("--with-unlisted", action="store_true")
     parser.add_argument("--debug-sources", action="store_true"); parser.add_argument("--now"); parser.add_argument("--session")
+    parser.add_argument("--collect-measurement", action="append", default=[], metavar="POOL=JSON", help="store real pool snapshot")
     args = parser.parse_args(argv)
+    collected = collect_pool_measurements(parser, args) if args.collect_measurement else None
     if args.preflight: routes = preflight(parser, args, policy_loader)
     # Default AGY/Codex directories are discovered in-process (explicit
     # --agy-brain-dir/--agy-log-dir/--codex-sessions-dir always win); the
@@ -140,22 +142,15 @@ def usage(argv, ledger=None, windows_wrapper=False, policy_loader=None):
         else:
             # Gate unavailable (missing/damaged sources): keep the tolerant
             # display observations below exactly as before.
-            log_dirs = args.agy_log_dir
-            if windows_wrapper and not log_dirs:
-                override = os.environ.get("CONFLUX_AGY_LOG_DIR")
-                candidates = (map(Path, filter(None, override.split(os.pathsep))) if override else
-                              (Path(os.environ["USERPROFILE"]) / ".gemini" / name / "log"
-                               for name in ("antigravity-cli", "antigravity")))
-                log_dirs = [path for path in candidates if path.is_dir()]
-            if log_dirs: observation(result, "agy_safety_monitor", agy_safety_monitor, log_dirs, now, args.now is None)
-            brain_dirs = args.agy_brain_dir
-            if windows_wrapper and not brain_dirs:
-                override = os.environ.get("CONFLUX_AGY_BRAIN_DIR")
-                candidates = (map(Path, filter(None, override.split(os.pathsep))) if override else
-                              (Path(os.environ["USERPROFILE"]) / ".gemini" / name / "brain"
-                               for name in ("antigravity-cli", "antigravity")))
-                brain_dirs = [path for path in candidates if path.is_dir()]
-            if brain_dirs:
+            def _win_dirs(explicit, env_key, leaf):
+                if explicit or not windows_wrapper: return explicit
+                raw = os.environ.get(env_key)
+                cands = map(Path, filter(None, raw.split(os.pathsep))) if raw else (
+                    Path(os.environ["USERPROFILE"]) / ".gemini" / n / leaf for n in ("antigravity-cli", "antigravity"))
+                return [p for p in cands if p.is_dir()]
+            if (log_dirs := _win_dirs(args.agy_log_dir, "CONFLUX_AGY_LOG_DIR", "log")):
+                observation(result, "agy_safety_monitor", agy_safety_monitor, log_dirs, now, args.now is None)
+            if (brain_dirs := _win_dirs(args.agy_brain_dir, "CONFLUX_AGY_BRAIN_DIR", "brain")):
                 observation(result, "agy_coordinator", agy_coordinator, brain_dirs, now, args.now is None)
         if (agy := result.get("agy_coordinator")) is not None:
             context = agy["max_turn_context_tokens"] if args.session is None else agy["session_contexts"].get(args.session, 0)
@@ -172,5 +167,6 @@ def usage(argv, ledger=None, windows_wrapper=False, policy_loader=None):
             result["codex_tokens"] = [codex_evidence(path, now) for path in dict.fromkeys(p.resolve() for p in args.codex_jsonl)]
     except DATA_ERRORS as error:
         parser.error(f"cannot read usage: {error}")
+    if collected is not None: result["pool_measurements"] = collected
     print(json.dumps(result))
     return 0

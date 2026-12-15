@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class V22Tests(unittest.TestCase):
     def setUp(self):
+        os.environ.pop("ORCA_AGENT_SESSION_ID", None)
+        os.environ.pop("CONFLUX_COORD_HANDLE", None)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
@@ -327,7 +329,7 @@ print(json.dumps(out))
             "a": self.card | dict(role="make", stage="impl", scope=["mod_a"], risk="low", deadline=12),
             "b": self.card | dict(role="verify", stage="qa", scope=["mod_b"], risk="medium", deps=["a"]),
             "u": self.card | dict(role="verify", stage="qa", scope=["mod_u"], risk="low"),
-            "h": self.card | dict(role="review", stage="audit", scope=["mod_a"], risk="high", deps=["b"]),
+            "h": self.card | dict(role="review", stage="audit", scope=["mod_a"], risk="high", deps=[]),
         }
         freeze_req = self.freeze | dict(
             nodes=nodes,
@@ -381,6 +383,21 @@ print(json.dumps(out))
         self.assertIn("实测 3", table)
         self.assertIn("实测累计: 协调 1 / 执行 3 / 总 4", table)
 
+        # Independent review node h runs first and sources every accept below.
+        d_h = self.cli(
+            "dispatch", use_wrapper=True, **self.write, node="h", action="rev-h", target="t-h",
+            spec=str(self.spec), authorized=True,
+            candidates=[self._cand(pool="p1", ability=["review", "code", "M"], risks=["high"], independent=True, cost=2, seconds=5)],
+            pools={"p1": self._pool(), "p2": self._pool()},
+        )
+        self.write.update(version=d_h["version"])
+        rec_h = self.cli(
+            "receipt", use_wrapper=True, **self.write, node="h", attempt=d_h["attempt"],
+            dispatch=d_h["dispatch"], message="m-h", result="done", stopped=True,
+            evidence="VERDICT: APPROVE ok-h", actual=2,
+        )
+        self.write.update(version=rec_h["version"])
+
         # Low-risk a accepts incremental=True
         acc_a = self.cli(
             "accept", use_wrapper=True, **self.write, node="a", state="passed",
@@ -432,19 +449,7 @@ print(json.dumps(out))
         )
         self.write.update(version=acc_b["version"])
 
-        # Dispatch high-risk review node h (requires independent=True)
-        d_h = self.cli(
-            "dispatch", use_wrapper=True, **self.write, node="h", action="rev-h", target="t-h",
-            spec=str(self.spec), authorized=True,
-            candidates=[self._cand(pool="p1", ability=["review", "code", "M"], risks=["high"], independent=True, cost=2, seconds=5)],
-            pools={"p1": self._pool(), "p2": self._pool()},
-        )
-        self.write.update(version=d_h["version"])
-        rec_h = self.cli(
-            "receipt", use_wrapper=True, **self.write, node="h", attempt=d_h["attempt"],
-            dispatch=d_h["dispatch"], message="m-h", result="done", stopped=True, evidence="ok-h", actual=2,
-        )
-        self.write.update(version=rec_h["version"])
+        # Review node h was already dispatched and receipted with APPROVE above.
 
         # High-risk h CANNOT pass with incremental=True unless fullVerified=True!
         self.cli(

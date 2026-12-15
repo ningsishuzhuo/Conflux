@@ -7,6 +7,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class S1aTests(unittest.TestCase):
     # A3 slow-launch / lock-free tests: launching a real dispatch takes a few seconds.
     def setUp(self):
+        os.environ.pop("ORCA_AGENT_SESSION_ID", None)
+        os.environ.pop("CONFLUX_COORD_HANDLE", None)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
@@ -200,6 +202,36 @@ print(json.dumps(dict(result=dict(dispatchId='live'+str(len(p.read_text().splitl
         final = self.only_run()
         self.assertEqual(final["nodes"]["a"]["attempts"][0]["result"], "unknown")
         self.assertEqual(final["nodes"]["a"]["attempts"][0]["dispatch"], "live1")
+
+    def test_launch_unmetered_pool_without_expires_succeeds(self):
+        # Regression: unmetered pool may omit expires/balance/closing; select
+        # used to clobber q["expires"] with None and launch() crashed on
+        # None > now (TypeError), swallowed as black-box launch_failed.
+        q = self._routing()
+        q["pools"] = dict(x=dict(unmetered=True), y=dict(unmetered=True))
+        self.cli("freeze", **self.freeze)
+        # x/y are trusted only via explicit local policy pool config (H4
+        # fail-closed): a payload self-claim alone must not be trusted.
+        policy = json.loads((ROOT / "policy.json").read_text(encoding="utf-8"))
+        policy["pools"] = dict(x=dict(unmetered=True), y=dict(unmetered=True))
+        policy_path = self.home / "policy_unmetered.json"
+        policy_path.write_text(json.dumps(policy), encoding="utf-8")
+        res = self.cli("dispatch", env_extra=dict(CONFLUX_POLICY=str(policy_path)), **self.write, **q)
+        self.assertEqual(res["dispatch"], "live1")
+        calls = json.loads((self.home / "calls").read_text().splitlines()[0])
+        self.assertEqual(calls[:2], ["orchestration", "worker-start"])
+        self.assertIn("path:" + str(ROOT), calls)
+
+    def test_failed_launch_reports_sanitized_orca_exit(self):
+        q = self._routing()
+        self.cli("freeze", **self.freeze)
+        (self.home / "fail").touch()
+        p = self.raw("dispatch", self.key | self.write | q)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("reason=launch_failed:orca_exit_1", p.stderr)
+        self.assertNotIn(str(self.home), p.stderr)
+        att = self.only_run()["nodes"]["a"]["attempts"][0]
+        self.assertEqual(att["launchError"], "launch_failed:orca_exit_1")
 
     def test_a3_failed_launch_keeps_attempt_marks_failure(self):
         q = self._routing()

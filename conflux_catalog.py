@@ -9,12 +9,10 @@ from pathlib import Path
 from conflux_policy import unique_fields
 from conflux_state import atomic, line, require
 
-# Strong-validation (dispatch) freshness default, preserved for
-# is_entry_fresh/verify_candidate_catalog callers that pass no ttl.
+# Unified catalog freshness default. Preflight and dispatch validation must
+# agree on whether an entry is fresh; CONFLUX_CATALOG_TTL may override.
 DEFAULT_TTL = 300
-# Preflight/catalog display default: discovery and intersection reuse a
-# catalog entry for up to 30 minutes unless CONFLUX_CATALOG_TTL overrides.
-PREFLIGHT_TTL = 1800
+PREFLIGHT_TTL = DEFAULT_TTL
 
 
 def _grace():
@@ -130,7 +128,7 @@ def _discover_one(agent, environment, cached, ttl_sec, now, orca_bin):
 def discover_catalog(agents, environment="local", cache_path=None, ttl=None, refresh=False, orca_bin="orca"):
     """Query `orca agent models --json` (read-only, never launches a worker) with local TTL cache.
 
-    ttl=None resolves to the preflight TTL (1800s, or CONFLUX_CATALOG_TTL);
+    ttl=None resolves to the unified TTL (300s, or CONFLUX_CATALOG_TTL);
     pass an explicit ttl to override. Cache misses are fetched concurrently
     (one thread per pending agent, no background process) while result order,
     timeout and stale-fallback semantics match the previous serial loop.
@@ -194,8 +192,8 @@ def intersect_policy(policy, catalog, environment="local", now=None, ttl=None, w
 
     By default the unauthorized discovered models are reported only as
     `discovered_unlisted_count`; pass with_unlisted=True to also include the
-    full `discovered_unlisted` array. ttl=None resolves to the preflight TTL
-    (1800s, or CONFLUX_CATALOG_TTL); explicit ttl overrides.
+    full `discovered_unlisted` array. ttl=None resolves to the unified TTL
+    (300s, or CONFLUX_CATALOG_TTL); explicit ttl overrides.
     """
     ttl_sec = _ttl(ttl, PREFLIGHT_TTL)
     routes = list(policy.values()) if isinstance(policy, dict) else list(policy)
@@ -276,7 +274,7 @@ def verify_candidate_catalog(agent, model, effort, mode, catalog_entry, now=None
 def preflight_info(routes, environment="local", refresh=False, ttl=None, orca_bin="orca", with_unlisted=False):
     """Read-only preflight helper for `conflux usage --preflight` with auto discovery.
 
-    ttl=None uses the preflight TTL (1800s); with_unlisted=True expands the
+    ttl=None uses the unified TTL (300s); with_unlisted=True expands the
     full discovered_unlisted array instead of only its count.
     """
     info = dict(policy_routes=routes)

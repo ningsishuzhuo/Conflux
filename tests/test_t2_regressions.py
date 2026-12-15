@@ -32,7 +32,8 @@ class T2Regressions(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name).resolve()
         self.enterContext(patch.dict(os.environ, {
-            "HOME": str(self.home), "USERPROFILE": str(self.home)}))
+            "HOME": str(self.home), "USERPROFILE": str(self.home),
+            "ORCA_AGENT_SESSION_ID": "", "CONFLUX_COORD_HANDLE": ""}))
         os.environ.pop("CONFLUX_ROUTING", None)
 
     def state(self, nodes, budget=None):
@@ -55,7 +56,7 @@ class T2Regressions(unittest.TestCase):
         for nodes, label in [
             ({"a": up, "b": card(deps=["a"], unlock="bogus")}, "bad enum"),
             ({"a": up, "b": card(deps=["a"], unlock="receipt", role="review",
-                                 permission="read")}, "review downstream"),
+                                 permission="write")}, "review write downstream"),
             ({"a": card(risk="high"), "b": card(deps=["a"], unlock="receipt",
                                                 permission="write")}, "high+write"),
         ]:

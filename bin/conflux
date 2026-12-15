@@ -12,6 +12,22 @@ done
 ROOT=$(CDPATH= cd -- "$(dirname "$source_path")/.." && pwd -P)
 
 case "${1-}" in
+    go)
+        shift
+        options=()
+        ledger_set=false
+        while [[ $# -gt 0 && $1 != -- ]]; do
+            case "$1" in
+                --ledger|--ledger=*) ledger_set=true ;;
+            esac
+            options+=("$1")
+            shift
+        done
+        if [[ "$ledger_set" == false ]]; then
+            options+=(--ledger "${CONFLUX_LEDGER:-$HOME/.local/state/conflux/ledger.jsonl}")
+        fi
+        set -- go "${options[@]}" "$@"
+        ;;
     dispatch|usage)
         command=$1
         shift

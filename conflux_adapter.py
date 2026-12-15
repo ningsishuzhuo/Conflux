@@ -1,6 +1,7 @@
 """Channel adapters and out-of-repo personal preference matching."""
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from conflux_policy import unique_fields
@@ -204,6 +205,24 @@ def check_channel(agent, model, effort, mode, card, candidate, policy_item, agy_
     return True, None
 
 
+def _safe_label(value):
+    if isinstance(value, str) and re.fullmatch(r"[\w.-]{1,96}", value):
+        return value
+    return "unknown"
+
+
+def _blocking_label(run):
+    """Sanitized (project/task/run) for diagnostics: scope user/host and any
+    host path never leak into the unfrozen-dispatch error."""
+    scope = run.get("scope") if isinstance(run, dict) else None
+    project = task = "unknown"
+    if isinstance(scope, (list, tuple)) and len(scope) >= 4:
+        project, task = _safe_label(scope[2]), _safe_label(scope[3])
+    else:
+        project, task = _safe_label(run.get("project")), _safe_label(run.get("task"))
+    return f"{project}/{task}/{_safe_label(run.get('run'))}"
+
+
 def check_unfrozen(cwd, root=None, user_directive=None):
     """Read the atomic V2 snapshot without initializing state on the draft path."""
     root = root or Path.home() / ".local/state/conflux/v2"
@@ -234,6 +253,7 @@ def check_unfrozen(cwd, root=None, user_directive=None):
         return
     targets = {Path.cwd().resolve(), cwd.resolve(strict=True)}
     identities = {(s.st_dev, s.st_ino) for s in map(Path.stat, targets)}
+    blockers = []
     for run in runs.values():
         if not isinstance(run, dict) or run.get("successor"):
             continue
@@ -252,4 +272,7 @@ def check_unfrozen(cwd, root=None, user_directive=None):
             continue
         nodes = run.get("nodes")
         if not nodes or any(n.get("acceptance") not in ("passed", "waived") for n in nodes.values()):
-            raise ValueError("active frozen task requires conflux v2 dispatch")
+            blockers.append(_blocking_label(run))
+    if blockers:
+        raise ValueError(
+            "active frozen task requires conflux v2 dispatch; blocking_runs=" + ",".join(blockers))

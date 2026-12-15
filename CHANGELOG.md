@@ -1,6 +1,12 @@
 # 更新日志
 
-按版本倒序记录 Conflux 的主要变化。当前发行版为 `v0.8.0`；`V2.3` 是内部冻结协议版本，与发行版号不是同一计数体系，区别见 [README.md](README.md) 折叠区。
+按版本倒序记录 Conflux 的主要变化。当前发行版为 `v0.8.1`；`V2.3` 是内部冻结协议版本，与发行版号不是同一计数体系，区别见 [README.md](README.md) 折叠区。
+
+## v0.8.1 — 2026-12-15
+
+- 三车道入口：新增 `conflux go`（L0 只读一步派）、`conflux v2 quick`（L1 单写独审）、`conflux v2 next`（L2 冻结后自动派发）组合，完善 V2.3 状态护栏；`v2` 只读命令支持零参数调用。
+- 修复与提示：`already_frozen` 与 `next` 失败给出 `fix=` 修复提示；修复跨 Run 目标串扰、`go --user-directive` 传参；分级 perf 池测量回落；陈旧运行（stale run）处理；429 后按 profile 冷却切换；修复 Windows CI 失败。
+- Skill 与测试：热入口 Skill 瘦身为薄单入口；新增 E2E 多 Run 测试、AST 裸 `require` 守卫与 Skill 行数预算检查。
 
 ## v0.8.0
 

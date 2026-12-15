@@ -200,6 +200,8 @@ class CostCalibrationUnitTests(unittest.TestCase):
 
 class RoutingCostCalibrationTests(unittest.TestCase):
     def setUp(self):
+        os.environ.pop("ORCA_AGENT_SESSION_ID", None)
+        os.environ.pop("CONFLUX_COORD_HANDLE", None)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()

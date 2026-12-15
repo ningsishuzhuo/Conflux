@@ -1,5 +1,7 @@
 # Conflux CLI 契约
 
+> **文档定位（人类参考）**：本文供人阅读与排障，不是协调者必读流程。协调者按 Skill 与三车道执行，字段查 `conflux v2 schema <op>`，失败看 stderr 的 `fix=` 一行；仅评审实现或排查疑难时回查本文。
+
 ## 策略文件
 
 `policy.json` 的结构如下。

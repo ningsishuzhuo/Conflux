@@ -74,8 +74,13 @@ def main():
     deps = os.environ.get("CONFLUX_CHECK_DEPS")
     if sys.argv[1] == "tests" and deps:
         with exclusive_lock(root / "last-check.lock"):
-            old = json.loads(cache.read_bytes()) if cache.is_file() else None
-            result = check("tests", deps, old)
+            old = None
+            if cache.is_file():
+                try:
+                    old = json.loads(cache.read_bytes())
+                except (ValueError, OSError, UnicodeDecodeError):
+                    old = None
+            result = check("tests", deps, old if isinstance(old, dict) else None)
             if result["ok"] and result["key"] and not result["reused"]:
                 with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
                     f.write(json.dumps(result).encode())

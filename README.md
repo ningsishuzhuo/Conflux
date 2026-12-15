@@ -3,8 +3,9 @@
 [![Tests](https://github.com/ningsishuzhuo/Conflux/actions/workflows/test.yml/badge.svg)](https://github.com/ningsishuzhuo/Conflux/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**状态：Alpha，当前版本 v0.8.0（发行版），接口可能调整。**
+**状态：Alpha，当前版本 v0.8.1（发行版），接口可能调整。**
 
+- **v0.8.1**：新增 go/quick/next 三车道，完善 V2.3 状态护栏与零参数只读命令、`fix=` 修复提示；瘦身 Skill 入口并补多 Run E2E 与 AST 守卫。
 - **v0.8.0**：统一用户显式授权底线，补齐收口、解绑、防自审等强约束与进度可视化。
 - **v0.7.1**：修复 Windows CI 编码与跨平台适配；TUI 首启卡滞可止损转派。
 - 完整版本历史（倒序）见 [CHANGELOG.md](CHANGELOG.md)。
@@ -53,7 +54,7 @@ Conflux 是给 Orca 多 Agent 协作用的轻量调度工具：你说清需求�
 
 日常节奏：提需求 → 对齐方案 → 你拍板 → 实施与独立验收 → 看回执收尾。同一工作区常规切会话优先用 Orca 原生交接，需要长期归档时再用交接单。工作区选型见 [权威规则](.agents/skills/autonomy/references/authoritative-rules.md)。
 
-> **AI 底层协议（你无需手写）**：`conflux v2` 的 19 个 JSON 子命令，以及 `wait`、`handoff`，属于 AI 协调者自动调用的底层控制面协议，全部下沉到 [CLI 契约](docs/cli-contract.md) 和 [V2 参考](.agents/skills/autonomy/references/v2.md)。你只需在对话里拍板，协调 AI 会按契约自动预检、派单、等待回执与交接。
+> **AI 底层协议（你无需手写）**：协调者按三车道推进——L0 只读一步派（`conflux go`）、L1 单写独审（`conflux v2 quick`）、L2 冻结后由 `conflux v2 next` 自动派发并拉取回执。底层状态机细节下沉到 CLI 与 [V2 参考](.agents/skills/autonomy/references/v2.md)；[CLI 契约](docs/cli-contract.md) 仅供人类查阅。你只需在对话里拍板，协调 AI 会自动预检、派单、等待回执与交接。
 
 ## 文档导航
 
@@ -66,9 +67,9 @@ Conflux 是给 Orca 多 Agent 协作用的轻量调度工具：你说清需求�
 <details>
 <summary>进阶配置、旧入口与排错（按需展开）</summary>
 
-### 版本号：发行版 v0.8.0 与内部冻结协议 V2.3
+### 版本号：发行版 v0.8.1 与内部冻结协议 V2.3
 
-`v0.8.0` 是对外发布的发行版号（对应 [CHANGELOG.md](CHANGELOG.md) 的版本条目）；`V2.3` 是内部冻结协议版本（新 Run 默认 `protocol: "2.3"`），两者不是同一计数体系。日常使用无需区分，排查冻结派单问题时以 [V2 参考](.agents/skills/autonomy/references/v2.md) 与 [CLI 契约](docs/cli-contract.md) 为准。
+`v0.8.1` 是对外发布的发行版号（对应 [CHANGELOG.md](CHANGELOG.md) 的版本条目）；`V2.3` 是内部冻结协议版本（新 Run 默认 `protocol: "2.3"`），两者不是同一计数体系。日常使用无需区分，排查冻结派单问题时以 [V2 参考](.agents/skills/autonomy/references/v2.md) 与 [CLI 契约](docs/cli-contract.md) 为准。
 
 ### 便利贴
 

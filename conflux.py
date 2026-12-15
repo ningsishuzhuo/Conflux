@@ -123,6 +123,9 @@ def main(argv):
     if windows_wrapper := argv[:1] == ["--windows-wrapper"]:
         argv = argv[1:]
     ledger = user_path("CONFLUX_LEDGER", ".local/state/conflux/ledger.jsonl") if windows_wrapper and argv[:1] in (["usage"], ["dispatch"]) else None
+    if argv[:1] == ["go"]:
+        from conflux_go import main_go
+        return main_go(argv[1:], ledger)
     if argv[:1] == ["usage"]:
         return usage(argv[1:], ledger, windows_wrapper, load_routes)
     if argv[:1] == ["v2"]:
