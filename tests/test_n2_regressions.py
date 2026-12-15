@@ -42,8 +42,10 @@ class GoDirectiveTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name).resolve()
-        self.enterContext(patch.dict(os.environ, {
-            "HOME": str(self.home), "USERPROFILE": str(self.home), **_NO_SESSION}))
+        patcher = patch.dict(os.environ, {
+            "HOME": str(self.home), "USERPROFILE": str(self.home), **_NO_SESSION})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         os.environ.pop("CONFLUX_CATALOG_CACHE", None)
         cache = self.home / ".local/state/conflux/v2/catalog_cache.json"
         cache.parent.mkdir(parents=True, exist_ok=True)
@@ -135,9 +137,11 @@ class TieredMeasurementTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name).resolve()
         self.meas = self.home / "pool_measurements.json"
-        self.enterContext(patch.dict(os.environ, {
+        patcher = patch.dict(os.environ, {
             "HOME": str(self.home), "USERPROFILE": str(self.home),
-            "CONFLUX_POOL_MEASUREMENTS": str(self.meas), **_NO_SESSION}))
+            "CONFLUX_POOL_MEASUREMENTS": str(self.meas), **_NO_SESSION})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         os.environ.pop("CONFLUX_ROUTING", None)
 
     def test_low_cost_pool_unmetered_despite_placeholder_false(self):
@@ -219,9 +223,11 @@ class StaleRunTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name).resolve()
-        self.enterContext(patch.dict(os.environ, {
+        patcher = patch.dict(os.environ, {
             "HOME": str(self.home), "USERPROFILE": str(self.home),
-            "CONFLUX_STALE_RUN_SECONDS": "3600", **_NO_SESSION}))
+            "CONFLUX_STALE_RUN_SECONDS": "3600", **_NO_SESSION})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         os.environ.pop("CONFLUX_ROUTING", None)
 
     def _state(self, bound="sessA", aged=True, attempt_result="unknown"):
@@ -303,8 +309,10 @@ class NamedRequireTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name).resolve()
-        self.enterContext(patch.dict(os.environ, {
-            "HOME": str(self.home), "USERPROFILE": str(self.home), **_NO_SESSION}))
+        patcher = patch.dict(os.environ, {
+            "HOME": str(self.home), "USERPROFILE": str(self.home), **_NO_SESSION})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         os.environ.pop("CONFLUX_ROUTING", None)
 
     def _state(self, attempts=None, **card_kw):

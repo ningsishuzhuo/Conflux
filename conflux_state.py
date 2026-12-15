@@ -1247,6 +1247,43 @@ def _stdin_timeout_seconds():
     return value if value >= 0 else 5.0
 
 
+def _stdin_ready(fd, timeout):
+    """Wait until stdin fd is readable without consuming data.
+
+    Windows select() only accepts sockets, so pipe readiness uses
+    PeekNamedPipe polling to keep the timeout semantics on subprocess pipes.
+    """
+    if os.name == "nt":
+        try:
+            import ctypes
+            import msvcrt
+            from ctypes import wintypes
+            handle = msvcrt.get_osfhandle(fd)
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            peek = kernel32.PeekNamedPipe
+            peek.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+                             ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD),
+                             ctypes.c_void_p]
+            peek.restype = wintypes.BOOL
+        except Exception:
+            return True
+        deadline = time.monotonic() + timeout
+        while True:
+            available = wintypes.DWORD(0)
+            if not peek(handle, None, 0, None, ctypes.byref(available), None):
+                # EOF (broken pipe) or a non-pipe handle: let stdin.read() decide.
+                return True
+            if available.value:
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.01, remaining))
+    import select
+    ready, _, _ = select.select([fd], [], [], timeout)
+    return bool(ready)
+
+
 def _read_v2_input(input_path):
     if input_path is not None:
         return sys.stdin.read() if str(input_path) == "-" else input_path.read_bytes()
@@ -1265,11 +1302,10 @@ def _read_v2_input(input_path):
     except Exception:
         return stdin.read()
     try:
-        import select
-        ready, _, _ = select.select([fd], [], [], timeout)
+        ready = _stdin_ready(fd, timeout)
     except Exception:
         return stdin.read()
-    require(bool(ready), "missing_input")
+    require(ready, "missing_input")
     return stdin.read()
 
 

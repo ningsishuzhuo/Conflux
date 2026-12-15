@@ -45,6 +45,19 @@ def _cache(path, entries):
     }), encoding="utf-8")
 
 
+def _fake_orca(path, source):
+    if os.name == "nt":
+        script = path.with_suffix(".py")
+        script.write_text(source, encoding="utf-8")
+        wrapper = path.with_suffix(".cmd")
+        wrapper.write_text(f'@echo off\n"{sys.executable}" "%~dpn0.py" %*\n',
+                           encoding="utf-8")
+        return wrapper
+    path.write_text(f"#!{sys.executable}\n" + source, encoding="utf-8")
+    path.chmod(0o700)
+    return path
+
+
 class N5FailureAndProgressTests(unittest.TestCase):
     def test_progress_renders_failed_attempt_without_keyerror(self):
         s = initial(dict(project="p", task="t", run="r", confirmed=True, owner="one",
@@ -97,10 +110,8 @@ class N5MixedPoolAndQuickTests(unittest.TestCase):
                 "claude": [dict(id="example", resolvedModel="example")],
             })
             marker = home / "called"
-            orca = home / "orca"
-            orca.write_text(f"#!{sys.executable}\n"
-                            f"open({str(marker)!r}, 'w').write('called')\n", encoding="utf-8")
-            orca.chmod(0o700)
+            orca = _fake_orca(home / "orca",
+                              f"open({str(marker)!r}, 'w').write('called')\n")
             env = {k: v for k, v in os.environ.items()
                    if not k.startswith("CONFLUX_") and k not in (
                        "ORCA_AGENT_SESSION_ID", "CONFLUX_COORD_HANDLE")}
@@ -231,10 +242,8 @@ class N5UnfrozenDisabledTests(unittest.TestCase):
                      roles=["make"], domains=["code"], priority=10,
                      requirePaid=False)]}), encoding="utf-8")
             marker = home / "called"
-            orca = home / "orca"
-            orca.write_text(f"#!{sys.executable}\n"
-                            f"open({str(marker)!r}, 'w').write('called')\n", encoding="utf-8")
-            orca.chmod(0o700)
+            orca = _fake_orca(home / "orca",
+                              f"open({str(marker)!r}, 'w').write('called')\n")
             env = {k: v for k, v in os.environ.items()
                    if not k.startswith("CONFLUX_") and k not in (
                        "ORCA_AGENT_SESSION_ID", "CONFLUX_COORD_HANDLE")}
@@ -268,10 +277,8 @@ class N5UnfrozenDisabledTests(unittest.TestCase):
                 dict(agent="codex", model="claude-opus-4", tier="disabled",
                      priority=10, requirePaid=False)]}), encoding="utf-8")
             marker = home / "called"
-            orca = home / "orca"
-            orca.write_text(f"#!{sys.executable}\n"
-                            f"open({str(marker)!r}, 'w').write('called')\n", encoding="utf-8")
-            orca.chmod(0o700)
+            orca = _fake_orca(home / "orca",
+                              f"open({str(marker)!r}, 'w').write('called')\n")
             env = {k: v for k, v in os.environ.items()
                    if not k.startswith("CONFLUX_") and k not in (
                        "ORCA_AGENT_SESSION_ID", "CONFLUX_COORD_HANDLE")}
@@ -306,10 +313,8 @@ class N5UnfrozenScopedPreferenceTests(unittest.TestCase):
         prefs.parent.mkdir(parents=True)
         prefs.write_text(json.dumps({"version": 1, "rules": [rule]}), encoding="utf-8")
         marker = home / "called"
-        orca = home / "orca"
-        orca.write_text(f"#!{sys.executable}\n"
-                        f"open({str(marker)!r}, 'w').write('called')\n", encoding="utf-8")
-        orca.chmod(0o700)
+        orca = _fake_orca(home / "orca",
+                          f"open({str(marker)!r}, 'w').write('called')\n")
         env = {k: v for k, v in os.environ.items()
                if not k.startswith("CONFLUX_") and k not in (
                    "ORCA_AGENT_SESSION_ID", "CONFLUX_COORD_HANDLE")}

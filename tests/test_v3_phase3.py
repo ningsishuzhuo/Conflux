@@ -58,14 +58,14 @@ _FAKE_ORCA_SRC = (
 )
 
 
-def _fake_orca_exe(path):
+def _fake_orca_exe(path, source=_FAKE_ORCA_SRC):
     if os.name == "nt":
         script = path.with_suffix(".py")
-        script.write_text(_FAKE_ORCA_SRC, encoding="utf-8")
+        script.write_text(source, encoding="utf-8")
         wrapper = path.with_suffix(".cmd")
         wrapper.write_text(f'@echo off\n"{sys.executable}" "%~dpn0.py" %*\n', encoding="utf-8")
         return wrapper
-    path.write_text(f"#!{sys.executable}\n" + _FAKE_ORCA_SRC, encoding="utf-8")
+    path.write_text(f"#!{sys.executable}\n" + source, encoding="utf-8")
     path.chmod(0o700)
     return path
 
@@ -234,8 +234,7 @@ class QuickDispatchTests(_CliBase):
             "    if running and d == 'ctx-live1':\n"
             "        print(json.dumps(dict(ok=True, result=dict(dispatchId=d, state='running', liveness='alive', body=''))))\n"
             "        raise SystemExit(0)")
-        (self.home / "orca").write_text(f"#!{sys.executable}\n" + src, encoding="utf-8")
-        (self.home / "orca").chmod(0o700)
+        _fake_orca_exe(self.home / "orca", src)
         proc = self.cli(["v2", "next", "--project", "p", "--task", "t", "--run", "r2", "--dry-run"], inp="")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = json.loads(proc.stdout)

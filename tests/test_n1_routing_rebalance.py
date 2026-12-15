@@ -204,8 +204,10 @@ class FailureSelectionTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
-        self.enterContext(patch.dict(os.environ, {
-            "HOME": str(self.root), "USERPROFILE": str(self.root), **NO_SESSION}))
+        patcher = patch.dict(os.environ, {
+            "HOME": str(self.root), "USERPROFILE": str(self.root), **NO_SESSION})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         os.environ.pop("CONFLUX_ROUTING", None)
         self.policy = self.root / "policy.json"
         self.policy.write_text(json.dumps({"routes": [

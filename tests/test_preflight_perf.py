@@ -99,13 +99,15 @@ class CatalogSlimAndTtlTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            calls = root / 'calls.txt'
+            calls = root / 'calls'
             orca = fake_orca(root / 'orca', f"""
-import json, sys, time
+import json, os, pathlib, sys, time
 agent = sys.argv[sys.argv.index('--agent') + 1]
 time.sleep(0.5)
-with open({str(calls)!r}, 'a', encoding='utf-8') as fh:
-    fh.write(agent + '\\n')
+markers = pathlib.Path({str(calls)!r})
+markers.mkdir(exist_ok=True)
+name = agent + '-' + str(os.getpid()) + '-' + str(time.time_ns())
+(markers / name).write_text(agent + '\\n', encoding='utf-8')
 print(json.dumps({{'ok': True, 'result': {{'agent': agent, 'origin': 'fake',
       'models': [{{'id': 'm-' + agent, 'isDefault': True}}]}}}}))
 """)
@@ -118,12 +120,13 @@ print(json.dumps({{'ok': True, 'result': {{'agent': agent, 'origin': 'fake',
             for agent in agents:
                 self.assertEqual(result[agent]['status'], 'ok', result[agent])
                 self.assertEqual(result[agent]['models'][0]['id'], f'm-{agent}')
-            self.assertEqual(set(calls.read_text().splitlines()), set(agents))
+            called = [path.read_text(encoding='utf-8').strip() for path in calls.iterdir()]
+            self.assertEqual(set(called), set(agents))
             # Serial execution would take >= 4 * 0.5s = 2.0s of sleep alone.
             self.assertLess(elapsed, 1.4)
             again = discover_catalog(agents, cache_path=cache, orca_bin=str(orca))
             self.assertEqual(list(again), agents)
-            self.assertEqual(len(calls.read_text().splitlines()), 4)
+            self.assertEqual(len(list(calls.iterdir())), 4)
 
 
 class TokenGatePerfTests(unittest.TestCase):

@@ -156,12 +156,14 @@ class V21Tests(unittest.TestCase):
 
     def _install_fake_orca(self):
         from test_dispatch import fake_orca
-        fake_orca(self.home / "orca", """import sys, json, pathlib
+        fake_orca(self.home / "orca", """import sys, json, os, pathlib, time
 root = pathlib.Path(__file__).parent
 if sys.argv[1:3] == ['agent', 'models']:
     agent = sys.argv[sys.argv.index('--agent') + 1]
-    with (root / 'model_calls').open('a') as f:
-        print(agent, file=f)
+    markers = root / 'model_calls'
+    markers.mkdir(exist_ok=True)
+    name = agent + '-' + str(os.getpid()) + '-' + str(time.time_ns())
+    (markers / name).write_text(agent, encoding='utf-8')
     catalogs = {
         'codex': [
             {'id': 'gpt-6.1-terra', 'label': 'GPT 6.1 Terra', 'isDefault': False,
@@ -304,11 +306,11 @@ print(json.dumps(out))
         # Slim default: unauthorized models are counted, not listed in full.
         self.assertNotIn("discovered_unlisted", res1)
         self.assertGreaterEqual(res1["discovered_unlisted_count"], 1)
-        self.assertEqual(len(self.model_calls.read_text().splitlines()), 3)
+        self.assertEqual(len(list(self.model_calls.iterdir())), 3)
         # Second call hits TTL cache: no additional orca agent models calls
         res2 = self.cli("catalog", agents=["codex", "dsh", "claude"])
         self.assertEqual(res2["discovered_unlisted_count"], res1["discovered_unlisted_count"])
-        self.assertEqual(len(self.model_calls.read_text().splitlines()), 3)
+        self.assertEqual(len(list(self.model_calls.iterdir())), 3)
         # Unlisted model is NEVER auto-authorized for dispatch
         self.cli("freeze", **self.freeze)
         bad_cand = self._base_candidate(route=["codex", "m1", "unlisted-new"], effort="high")
@@ -674,7 +676,7 @@ print(json.dumps(out))
         # Slim default: count only; --with-unlisted expands the full array.
         self.assertNotIn("discovered_unlisted", data["catalog_intersection"])
         self.assertGreaterEqual(data["catalog_intersection"]["discovered_unlisted_count"], 1)
-        first_count = len(self.model_calls.read_text().splitlines())
+        first_count = len(list(self.model_calls.iterdir()))
         self.assertGreater(first_count, 0)
         # Second preflight hits TTL cache without re-invoking orca agent models
         p2 = subprocess.run(
@@ -684,7 +686,7 @@ print(json.dumps(out))
             text=True, capture_output=True, encoding="utf-8", env=self.env(),
         )
         self.assertEqual(p2.returncode, 0, p2.stderr)
-        self.assertEqual(len(self.model_calls.read_text().splitlines()), first_count)
+        self.assertEqual(len(list(self.model_calls.iterdir())), first_count)
         # --with-unlisted expands the full discovered array from the same cache.
         p3 = subprocess.run(
             [sys.executable, str(ROOT / "conflux.py"), "usage",
@@ -696,7 +698,7 @@ print(json.dumps(out))
         expanded = json.loads(p3.stdout)["catalog_intersection"]
         self.assertIn("unlisted-new", [m["id"] for m in expanded["discovered_unlisted"]])
         self.assertEqual(expanded["discovered_unlisted_count"], len(expanded["discovered_unlisted"]))
-        self.assertEqual(len(self.model_calls.read_text().splitlines()), first_count)
+        self.assertEqual(len(list(self.model_calls.iterdir())), first_count)
 
     def test_effort_difficulty_conservative_order_and_no_lex_high(self):
         self._prime_catalog(["codex", "dsh", "alpha"])

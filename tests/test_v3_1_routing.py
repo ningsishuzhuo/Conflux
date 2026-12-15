@@ -85,9 +85,11 @@ class SelectRejectAttributionTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name).resolve()
-        self.enterContext(patch.dict(os.environ, {
+        patcher = patch.dict(os.environ, {
             "HOME": str(self.home), "USERPROFILE": str(self.home),
-            "ORCA_AGENT_SESSION_ID": "", "CONFLUX_COORD_HANDLE": ""}))
+            "ORCA_AGENT_SESSION_ID": "", "CONFLUX_COORD_HANDLE": ""})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         os.environ.pop("CONFLUX_ROUTING", None)
         self.spec = self.home / "spec.txt"
         self.spec.write_text("task", encoding="utf-8")
@@ -152,10 +154,12 @@ class PoolMeasurementCollectionTests(unittest.TestCase):
             "pools": {"main": {"billing": "low_cost"}, "aux": {"unmetered": True}},
         }), encoding="utf-8")
         self.ledger = self.home / "ledger.jsonl"
-        self.enterContext(patch.dict(os.environ, {
+        patcher = patch.dict(os.environ, {
             "HOME": str(self.home), "USERPROFILE": str(self.home),
             "CONFLUX_POOL_MEASUREMENTS": str(self.meas),
-            "ORCA_AGENT_SESSION_ID": "", "CONFLUX_COORD_HANDLE": ""}))
+            "ORCA_AGENT_SESSION_ID": "", "CONFLUX_COORD_HANDLE": ""})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         os.environ.pop("CONFLUX_ROUTING", None)
 
     def _cli(self, *args):

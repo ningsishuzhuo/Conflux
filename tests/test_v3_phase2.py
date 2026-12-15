@@ -689,8 +689,10 @@ class GoPickRouteTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name).resolve()
-        self.enterContext(patch.dict(os.environ, {
-            "HOME": str(self.home), "USERPROFILE": str(self.home)}))
+        patcher = patch.dict(os.environ, {
+            "HOME": str(self.home), "USERPROFILE": str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         os.environ.pop("CONFLUX_CATALOG_CACHE", None)
         cache = self.home / ".local/state/conflux/v2/catalog_cache.json"
         cache.parent.mkdir(parents=True, exist_ok=True)

@@ -59,9 +59,11 @@ class WildcardMaterializationTests(unittest.TestCase):
         self.home = Path(self.tmp.name).resolve()
         self.policy = self.home / "policy.json"
         self.cache = self.home / "catalog_cache.json"
-        self.enterContext(patch.dict(os.environ, {
+        patcher = patch.dict(os.environ, {
             "HOME": str(self.home), "USERPROFILE": str(self.home),
-            "CONFLUX_CATALOG_CACHE": str(self.cache), **NO_SESSION}))
+            "CONFLUX_CATALOG_CACHE": str(self.cache), **NO_SESSION})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _write(self, routes, pools=None):
         data = {"routes": routes}
@@ -140,10 +142,12 @@ class DirectiveModelTests(unittest.TestCase):
         self.cache = self.home / "catalog_cache.json"
         self.spec = self.home / "spec.txt"
         self.spec.write_text("task", encoding="utf-8")
-        self.enterContext(patch.dict(os.environ, {
+        patcher = patch.dict(os.environ, {
             "HOME": str(self.home), "USERPROFILE": str(self.home),
             "CONFLUX_CATALOG_CACHE": str(self.cache),
-            "CONFLUX_POLICY": str(self.policy), **NO_SESSION}))
+            "CONFLUX_POLICY": str(self.policy), **NO_SESSION})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         os.environ.pop("CONFLUX_ROUTING", None)
         self.policy.write_text(json.dumps({"routes": [
             _route("dsh", "default", "low_cost"),

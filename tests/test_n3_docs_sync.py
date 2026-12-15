@@ -77,7 +77,7 @@ def _fake_orca(path, source):
 
 class DocSyncGuardTests(unittest.TestCase):
     def _texts(self):
-        return {str(path.relative_to(ROOT)): path.read_text(encoding="utf-8")
+        return {path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
                 for path in DOCS}
 
     def test_no_stale_old_semantics_remain(self):
@@ -188,8 +188,10 @@ class SelectRegressionTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name).resolve()
-        self.enterContext(patch.dict(os.environ, {
-            "HOME": str(self.home), "USERPROFILE": str(self.home), **NO_SESSION}))
+        patcher = patch.dict(os.environ, {
+            "HOME": str(self.home), "USERPROFILE": str(self.home), **NO_SESSION})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         os.environ.pop("CONFLUX_ROUTING", None)
         self.policy = self.home / "policy.json"
         self.policy.write_text(json.dumps({"routes": [
@@ -297,9 +299,11 @@ class WildcardDirectiveRegressionTests(unittest.TestCase):
         self.home = Path(self.tmp.name).resolve()
         self.policy = self.home / "policy.json"
         self.cache = self.home / "catalog_cache.json"
-        self.enterContext(patch.dict(os.environ, {
+        patcher = patch.dict(os.environ, {
             "HOME": str(self.home), "USERPROFILE": str(self.home),
-            "CONFLUX_CATALOG_CACHE": str(self.cache), **NO_SESSION}))
+            "CONFLUX_CATALOG_CACHE": str(self.cache), **NO_SESSION})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         os.environ.pop("CONFLUX_ROUTING", None)
 
     def _cache(self, agent, models, cached_at=None):
