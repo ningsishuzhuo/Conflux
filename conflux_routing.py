@@ -10,7 +10,8 @@ from conflux_adapter import (
 from conflux_catalog import is_entry_fresh, load_cache, verify_candidate_catalog
 from conflux_perf import cell_key, evaluate_cell, trial_allowed, cold_trial_remaining, DEFAULT_COLD_TRIALS
 from conflux_policy import load_policy, load_routes, unique_fields
-from conflux_state import require, label, line, workspace
+from conflux_materialize import DirectiveUnmatched, model_requires_paid, prefixed_task_title, resolve_directive_model, validate_route_catalog
+from conflux_state import require, label, line, workspace, FAILED_RESULTS
 
 
 def amount(x):
@@ -50,6 +51,7 @@ def _pool_unit(p):
 # profile of the same agent while that cooldown is active.
 PROFILE_COOLDOWN_SECONDS = 300
 RATE_LIMIT_SUSTAINED_SECONDS = 60
+FAILURE_COOLDOWN_THRESHOLD = 2
 RATE_LIMIT_429_RE = re.compile(
     r"HTTP\s*429\b|RESOURCE_EXHAUSTED|too many requests", re.I)
 _EPOCH_KEYS = ("ts", "timestamp", "time", "at", "createdAt", "occurredAt", "observedAt")
@@ -163,6 +165,19 @@ def attempt_route(a, card=None):
                 if parts[idx] is None:
                     parts[idx] = _route_part(source[idx])
     return tuple(parts)
+
+
+def failure_streak(node, card, agent):
+    """Consecutive failed attempts of one agent on one node."""
+    streak = 0
+    for a in reversed((node or {}).get("attempts") or []):
+        if not isinstance(a, dict) or attempt_route(a, card)[0] != agent:
+            continue
+        if a.get("result") in FAILED_RESULTS:
+            streak += 1
+        else:
+            break
+    return streak
 
 
 def _cooldown_until(rec):
@@ -353,26 +368,37 @@ def _policy_pool_trust(pool, measured, routes, pool_cfg):
     matched = [r for r in (routes or {}).values() if isinstance(r, dict) and (r.get("pool") or r.get("agent")) == pool]
     cfg = (pool_cfg or {}).get(pool) if isinstance(pool_cfg, dict) else None
     configured = isinstance(cfg, dict) or bool(matched)
-    cfg_trusted = isinstance(cfg, dict) and (cfg.get("unmetered") is True or cfg.get("billing") == "low_cost")
-    route_trusted = bool(matched) and all(r.get("unmetered") is True or r.get("billing") == "low_cost" for r in matched)
-    return configured, cfg_trusted or route_trusted
+    billings = {r.get("billing") for r in matched if isinstance(r.get("billing"), str)}
+    # A paid or mixed-binding pool is never trusted; an explicit pool config
+    # must not launder a mixed/paid route binding into trusted.
+    if "paid" in billings or len(billings) > 1:
+        return configured, False
+    if isinstance(cfg, dict):
+        if cfg.get("billing") == "paid":
+            return configured, False
+        if cfg.get("unmetered") is True or cfg.get("billing") == "low_cost":
+            return configured, True
+    if matched and all(r.get("unmetered") is True or r.get("billing") == "low_cost" for r in matched):
+        return configured, True
+    return configured, False
 
 
 def _pool_billing_tier(pool, routes, pool_cfg):
-    """Policy billing tier for a pool: ``paid`` only when every bound route
-    (or the pool config) is paid, so mixed pools never masquerade as paid
-    and a paid-only pool never masquerades as subscription/low-cost."""
+    """Policy billing tier for a pool: a pool binding any paid route is
+    strictly ``paid`` (including mixed pools, which never masquerade as
+    low_cost/unmetered); otherwise low_cost/unmetered, subscription or None."""
     cfg = (pool_cfg or {}).get(pool) if isinstance(pool_cfg, dict) else None
-    if isinstance(cfg, dict) and isinstance(cfg.get("billing"), str) and cfg["billing"].strip():
-        return cfg["billing"]
     matched = [r for r in (routes or {}).values()
                if isinstance(r, dict) and (r.get("pool") or r.get("agent")) == pool]
-    if matched and all(r.get("billing") == "paid" for r in matched):
+    tiers = {r.get("billing") for r in matched if isinstance(r.get("billing"), str)}
+    if "paid" in tiers:
         return "paid"
+    if len(tiers) > 1:
+        return "mixed"
+    if isinstance(cfg, dict) and isinstance(cfg.get("billing"), str) and cfg["billing"].strip():
+        return cfg["billing"]
     if matched and all(r.get("billing") == "low_cost" or r.get("unmetered") is True for r in matched):
         return "low_cost"
-    if matched and any(r.get("billing") == "paid" for r in matched):
-        return "mixed"
     if matched and all(r.get("billing") == "subscription" for r in matched):
         return "subscription"
     return None
@@ -412,12 +438,13 @@ def _fill_trusted_pools(q, s, routes, pool_cfg, directive, missing_out=None):
             p["unmetered"] = True
         if p.get("unmetered") is True or pool not in required:
             continue
+        tier = _pool_billing_tier(pool, routes, pool_cfg)
         for field in ("balance", "closing", "expires"):
             if p.get(field) is None:
                 # Paid pools stay strictly fail-closed without explicit user
                 # authorization: a missing paid snapshot hard-fails here and
                 # is never deferred into a silent fallback selection.
-                if _pool_billing_tier(pool, routes, pool_cfg) == "paid" and not directive:
+                if tier in ("paid", "mixed") and not directive:
                     require(False, f"missing_measurement:{pool}.{field}")
                 if missing_out is not None:
                     # Defer (select path): this pool's candidates are simply
@@ -427,6 +454,14 @@ def _fill_trusted_pools(q, s, routes, pool_cfg, directive, missing_out=None):
                     missing_out.setdefault(pool, f"missing_measurement:{pool}.{field}")
                     break
                 require(False, f"missing_measurement:{pool}.{field}")
+        tiers = {r.get("billing") for r in (routes or {}).values()
+                 if isinstance(r, dict) and (r.get("pool") or r.get("agent")) == pool
+                 and isinstance(r.get("billing"), str)}
+        mixed_pool = tier == "mixed" or (tier == "paid" and len(tiers) > 1)
+        if mixed_pool and not directive:
+            grant = q.get("paid")
+            if not (isinstance(grant, dict) and grant.get("authorized") is True):
+                require(False, f"missing_paid_authorization:{pool}")
     q["pools"] = pools
 
 
@@ -1192,6 +1227,38 @@ def calibrate_cost_weight(static_weight, samples, reference_cost=None, enabled=T
     return round(min(high, max(low, desired)), 6), "calibrated"
 
 
+def _directive_candidates(candidates, picked, policy, pool_cfg, card):
+    wanted = {tuple(match["route"]) for match in picked.get("matches", [])}
+    chosen, seen = [], set()
+    for candidate in candidates or []:
+        route = candidate.get("route") if isinstance(candidate, dict) else None
+        if isinstance(route, list) and tuple(route) in wanted:
+            chosen.append(candidate)
+            seen.add(tuple(route))
+    for match in picked.get("matches", []):
+        key = tuple(match["route"])
+        if key in seen or key not in policy:
+            continue
+        item = policy[key]
+        agent = key[0]
+        pool = item.get("pool") or agent
+        trusted = _policy_pool_trust(pool, {}, policy, pool_cfg)[1]
+        review = card.get("role") == "review" or card.get("independent") is True
+        candidate = dict(
+            route=list(key), pool=pool, channel=pool, allowed=True, available=True,
+            local=True, tools=list(card.get("tools") or []),
+            ability=[card.get("role"), card.get("domain"), card.get("difficulty")],
+            permissions=["read"] if review else ["read", "write"],
+            risks=sorted({card.get("risk"), "low", "medium", "high"} - {None}),
+            cost=1, seconds=600, quality=1,
+        )
+        if trusted:
+            candidate["poolQualified"] = True
+        chosen.append(candidate)
+        seen.add(key)
+    return chosen
+
+
 def select(s, q, runs, perf=None):
     from conflux_state import fingerprint
     try:
@@ -1223,6 +1290,14 @@ def select(s, q, runs, perf=None):
     _fill_trusted_pools(q, s, policy, pool_cfg, directive, missing_out=missing_pools)
     prefs = load_preferences(q)
     catalog_cache = load_cache()
+    directive_pick = None
+    if directive:
+        try:
+            directive_pick = resolve_directive_model(
+                directive, policy, catalog=catalog_cache, environment="local",
+                orca_bin=os.environ.get("CONFLUX_ORCA_BIN") or "orca")
+        except DirectiveUnmatched:
+            require(False, "directive_unmatched")
     # Never let a per-dispatch shortlist mask a configured registry.
     registry = Path(os.environ.get("CONFLUX_ROUTING", Path.home()/".config/conflux/routing.json"))
     managed = s.get("protocol") == "2.3"
@@ -1243,6 +1318,8 @@ def select(s, q, runs, perf=None):
     q["candidates"] = candidates_for(q, card, policy, catalog_cache=catalog_cache, prefs=prefs, now=now)
     if managed and not configured:
         q["candidates"] = s["qualifications"] or q["candidates"]
+    if directive_pick:
+        q["candidates"] = _directive_candidates(q["candidates"], directive_pick, policy, pool_cfg, card)
     require(isinstance(q["candidates"], list), "invalid_field:candidates")
     require(isinstance(card.get("tools", []), list), "invalid_field:nodes.tools")
     if "from" in q:
@@ -1289,6 +1366,8 @@ def select(s, q, runs, perf=None):
             reject("route"); continue
         agent, profile, model = route
         profile_cooled = profile_key(agent, profile) in cooled_profiles
+        failures = failure_streak(node, card, agent)
+        failure_cooled = failures >= FAILURE_COOLDOWN_THRESHOLD
         if not all(isinstance(v, str) and v.strip() and not v.startswith("-") for v in route):
             reject("route"); continue
         if c["ability"] != [card[k] for k in ("role", "domain", "difficulty")]:
@@ -1367,7 +1446,10 @@ def select(s, q, runs, perf=None):
             reject("preference"); continue
         if pref_rule and pref_rule.get("requirePaid") and policy[route]["billing"] != "paid":
             reject("paid"); continue
-        paid = policy[route]["billing"] == "paid"
+        tier = _pool_billing_tier(pool, policy, pool_cfg)
+        paid = (policy[route]["billing"] == "paid"
+                or tier in ("paid", "mixed")
+                or model_requires_paid(model, resolved_model))
         grant = q.get("paid", {})
         if paid and not directive:
             paid_bad = None
@@ -1575,12 +1657,20 @@ def select(s, q, runs, perf=None):
             pressure=pressure, pressure_tag=pressure_tag, same_pool_penalty=same_pool_penalty,
             same_pool_tag=same_pool_tag, perf_delta=perf_delta, perf_tag=perf_tag,
             cache_credit=cache_credit, is_trial=is_trial, seconds=total_seconds, route=route,
-            profile_cooled=profile_cooled,
+            profile_cooled=profile_cooled, failure_streak=failures,
+            failure_cooled=failure_cooled,
             effort=effort, channel=channel, env=env, pool=pool, actual_pool=actual_pool,
             coord_expected=coord_expected, is_cross_coord=is_cross_coord,
             exec_hold=exec_hold, coord_hold=coord_hold, coord_actual=coord_actual,
             plan=plan, hold=hold, p=p,
         ))
+    downgraded_agents = set()
+    if eligible:
+        uncooled_failure_agents = {item["route"][0] for item in eligible
+                                   if not item["failure_cooled"]}
+        if uncooled_failure_agents:
+            downgraded_agents = {item["route"][0] for item in eligible if item["failure_cooled"]}
+            eligible = [item for item in eligible if not item["failure_cooled"]]
     if eligible:
         # Prefer an uncooled sibling profile of the same agent over a cooled
         # one (e.g. claude/yunshu cooled -> claude/beichen), whatever the
@@ -1627,6 +1717,8 @@ def select(s, q, runs, perf=None):
             reasons.append(item["same_pool_tag"])
         if item["profile_cooled"]:
             reasons.append("429冷却兜底")
+        if item["failure_cooled"]:
+            reasons.append("连败冷却兜底")
         reasons.append(item["pressure_tag"])
         item["plan"]["reason"] = "·".join(reasons[:3])
         score_denom = item["pool_free"] if item["pool_free"] > 0 else item["free"]
@@ -1647,9 +1739,13 @@ def select(s, q, runs, perf=None):
     plan["selection"] = dict(count=count, source=source, basis=reason, warning=warning,
                              difficulty=card["difficulty"])
     plan["reason"] = "·".join(filter(None, [str(count)+"候选", source, reason, warning, plan["reason"]]))
+    if downgraded_agents:
+        plan["selection"]["failureDowngrade"] = sorted(downgraded_agents)
+        plan["reason"] = "·".join(filter(None, ["连败降级", plan["reason"]]))
     plan["role"] = card["role"]
-    plan["title"] = {"make":"制作","verify":"核验","review":"独审","design":"设计",
-                     "research":"调研","operate":"操作"}.get(card["role"],"协调") + "-" + str(list(s["nodes"]).index(q["node"])+1)
+    base_title = {"make":"制作","verify":"核验","review":"独审","design":"设计",
+                  "research":"调研","operate":"操作"}.get(card["role"],"协调") + "-" + str(list(s["nodes"]).index(q["node"])+1)
+    plan["title"] = prefixed_task_title(card["role"], base_title)
     plan["workspace"] = s["workspace"]
     plan["placement"] = placement(s["workspace"], worktree, q.get("from"))
     q.update(attempt=uuid4().hex, plan=plan, pool=score[-1], sharedPool=chosen_shared,
@@ -1854,7 +1950,8 @@ def launch(q):
         cmd += ["--from", sender]
     require(plan["placement"] == placement(plan["workspace"], plan["worktree"], q.get("from")), "placement_mismatch")
     env = label(plan.get("environment", "local"))
-    cmd += ["--task-title", plan.get("title","Conflux"), "--spec-file", q["spec"], *plan["placement"], "--environment", env, "--json"]
+    title = prefixed_task_title(plan.get("role") or "worker", plan.get("title", "Conflux"))
+    cmd += ["--task-title", title, "--spec-file", q["spec"], *plan["placement"], "--environment", env, "--json"]
     ledger = Path(os.getenv("CONFLUX_LEDGER") or Path.home() / ".local/state/conflux/ledger.jsonl")
     ledger.parent.mkdir(parents=True, exist_ok=True)
     # Idempotency: operate (external-write) nodes are never auto-retried.

@@ -1,6 +1,12 @@
 # 更新日志
 
-按版本倒序记录 Conflux 的主要变化。当前发行版为 `v0.8.1`；`V2.3` 是内部冻结协议版本，与发行版号不是同一计数体系，区别见 [README.md](README.md) 折叠区。
+按版本倒序记录 Conflux 的主要变化。当前发行版为 `v0.8.2`；`V2.3` 是内部冻结协议版本，与发行版号不是同一计数体系，区别见 [README.md](README.md) 折叠区。
+
+## v0.8.2 — 2026-12-16
+
+- 路由再平衡：DSH 无 `userDirective` 时放宽到 `research`/`verify`/`make`/`design` 且 `low`/`medium` 风险（仍须 `poolQualified=true`，`review`/`operate`/`coordinate` 与 `high` 仍拒），自动枚举仍只放行低风险只读 `research`/`verify`；AGY 五小时配比默认严格 `< 0.6 × codex` 并支持 `CONFLUX_AGY_CODEX_RATIO`；`pull_sync` 记录 `worker-show` 终态失败，同一节点同一代理连续失败 2 次触发连败降级（`operate` 除外）。
+- 策略与目录材料化：`policy.json` 的 `model` 支持目录通配符（仅 `model` 可通配、字面路由优先、`paid` 不可通配、目录不可用/过期/零匹配 fail-closed）；付费模型按 `id` 与 `resolvedModel` 双字段拒绝，`paid` 或混合计费池永不信任且不能由 `unmetered=true` 洗白；用户点名精确模型按目录解析并钉住授权路由，未命中报 `directive_unmatched`。
+- 入口与文档收口：未冻结 `conflux dispatch` 标注为内部/应急底层入口，`--user-directive` 豁免另传 `--authorize-paid`；任务标题强制单次 `[role] ` 前缀；同步全仓文档、Skill 规则与回归测试，明确 DSH 放宽、AGY 0.6 配比、通配符材料化与失败换路口径。
 
 ## v0.8.1 — 2026-12-15
 

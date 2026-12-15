@@ -15,7 +15,8 @@ from conflux_wait import wait
 from conflux_token_gate import token_gate, windows_sources, add_source_arguments
 
 
-from conflux_policy import ROUTE_KEY, load_routes
+from conflux_policy import ROUTE_KEY, load_policy, load_routes
+from conflux_materialize import route_requires_paid
 
 BLOCKED = {"--agent", "--profile", "--model", "--cwd", "--run", "--node", "--epoch", "--version", "--owner", "--task-id", "--dispatch-id", "--preferences", "--billing", "--paid", "--route"}
 
@@ -152,28 +153,32 @@ def main(argv):
     if args.agent == "antigravity" and args.ledger is None:
         parser.error("antigravity requires --ledger")
     try:
-        routes = load_routes(args.policy or user_path("CONFLUX_POLICY", ".config/conflux/policy.json"))
+        routes, pools = load_policy(args.policy or user_path("CONFLUX_POLICY", ".config/conflux/policy.json"))
     except (OSError, ValueError) as error:
         parser.error(f"cannot load policy: {error}")
     route = routes.get((args.agent, args.profile, args.model))
     if route is None:
         parser.error("unknown policy route")
-    directive = args.user_directive.strip() or (args.authorize_paid.strip() if route["billing"] == "paid" else "")
+    paid = route_requires_paid(args.agent, args.model, route["billing"], route.get("pool") or args.agent, routes, pools)
+    directive = args.user_directive.strip() or args.authorize_paid.strip()
+    if paid and not directive:
+        parser.error("paid route requires --authorize-paid or --user-directive with a nonblank reason")
     try:
-        from conflux_adapter import load_preferences, check_unfrozen
+        from conflux_adapter import load_preferences, check_unfrozen, match_unfrozen_preference
+        from conflux_materialize import validate_route_catalog
+        ok, resolved, why = validate_route_catalog(args.agent, args.model)
+        if not ok:
+            raise ValueError(f"catalog_unavailable: {why or 'catalog_unavailable'}")
         check_unfrozen(args.cwd, user_directive=directive or None)
         prefs = load_preferences()
-        for rule in (prefs or {}).get("rules", []):
-            if rule["agent"] != args.agent or (args.model != "default" and rule.get("model", args.model) != args.model):
-                continue
-            if rule["tier"] == "disabled" or (rule["tier"] in ("restricted", "avoid") and not directive):
-                parser.error("route blocked by local preferences")
-            if rule.get("requirePaid") and route["billing"] != "paid":
-                parser.error("route requires paid policy")
+        matched = match_unfrozen_preference(prefs, args.agent, args.model, resolved)
+        if matched and (matched["tier"] == "disabled" or (
+                not directive and matched["tier"] in ("restricted", "avoid"))):
+            parser.error("route blocked by local preferences")
+        if matched and matched.get("requirePaid") and route["billing"] != "paid":
+            parser.error("route requires paid policy")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         parser.error(f"cannot validate dispatch: {error}")
-    if route["billing"] == "paid" and not args.authorize_paid.strip():
-        parser.error("paid route requires --authorize-paid with a nonblank reason")
     if not args.cwd.is_dir():
         parser.error("--cwd must be an existing directory")
     for token in (native := argv[separator + 1:]):

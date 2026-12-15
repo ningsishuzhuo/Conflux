@@ -79,7 +79,7 @@ def _policy_gate():
     before the token gate — explicit budget+measurement re-enables it.
     """
     from conflux_policy import load_policy
-    from conflux_routing import _policy_pool_trust, _trusted_measurements
+    from conflux_routing import _policy_pool_trust, _pool_billing_tier, _trusted_measurements
     path = Path(os.environ.get("CONFLUX_POLICY") or Path.home() / ".config/conflux/policy.json")
     try:
         routes, pool_cfg = load_policy(path)
@@ -98,7 +98,8 @@ def _policy_gate():
         trusted = _policy_pool_trust(pool, {}, routes, pool_cfg)[1]
         snap = measurements.get(pool) or {}
         measured = all(snap.get(f) is not None for f in ("balance", "closing", "expires"))
-        if route[0] != "antigravity" and (trusted or item.get("billing") == "low_cost" or measured):
+        mixed = _pool_billing_tier(pool, routes, pool_cfg) in ("paid", "mixed")
+        if route[0] != "antigravity" and not mixed and (trusted or item.get("billing") == "low_cost" or measured):
             pools.setdefault(pool, 100)
         base = dict(route=list(route), tools=[], allowed=True, available=True, local=True,
                     pool=pool, channel=pool, poolQualified=trusted,
@@ -125,6 +126,23 @@ def _quick_cards(goal, accept):
     return {"make": make, "review": review}
 
 
+def _review_pool_warning(budget, quals):
+    """Guidance when the quick review node has no dispatchable non-dsh pool."""
+    pools = budget if isinstance(budget, dict) else {}
+    capable = [
+        c for c in (quals or [])
+        if isinstance(c, dict) and isinstance(c.get("ability"), list) and c["ability"]
+        and c["ability"][0] == "review" and c.get("independent") is True
+        and c.get("pool") in pools and isinstance(c.get("route"), list) and c["route"]
+        and c["route"][0] != "dsh"
+    ]
+    if capable:
+        return None
+    return ("review_pool_missing:review 节点需要非 dsh 的独立审查池；"
+            "请为 review 配置受信或已测量预算（如 conflux usage --collect-measurement <pool>=...），"
+            "或改用完整 conflux v2 freeze 显式给出 review 池预算")
+
+
 def build_freeze(q):
     """Validate the quick request fields and assemble a standard freeze payload."""
     require(q.get("confirmed") is True, "missing_field:confirmed")
@@ -148,6 +166,9 @@ def build_freeze(q):
                   title=" ".join(goal.split())[:80] or task, next="make",
                   decisions=[], budget=budget, qualifications=quals,
                   nodes=_quick_cards(goal, accept))
+    review_warning = _review_pool_warning(budget, quals)
+    if review_warning:
+        freeze["warnings"] = [review_warning]
     if q.get("owner"):
         freeze["owner"] = label(q["owner"], "invalid_field:owner")
     if isinstance(budget, dict) and len(budget) == 1:
@@ -222,8 +243,9 @@ def run_quick(args):
     out = dict(run=freeze["run"], project=freeze["project"], task=freeze["task"],
                nodes=list(freeze["nodes"]), version=result.get("version"),
                dryRun=bool(q.get("dryRun")), dispatched=[])
-    if "warnings" in result:
-        out["warnings"] = result["warnings"]
+    warnings = list(freeze.get("warnings") or []) + list(result.get("warnings") or [])
+    if warnings:
+        out["warnings"] = list(dict.fromkeys(warnings))
     if q.get("dryRun"):
         return out, 0
     from conflux_next import run_next

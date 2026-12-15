@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from test_env import isolated_env
@@ -32,6 +33,14 @@ class TokenGateTests(unittest.TestCase):
             policy = root / 'policy'
             policy.write_text(json.dumps({'routes': [{'agent': 'antigravity', 'profile': 'p',
                 'model': 'm', 'billing': 'subscription', 'keep_open_default': False}]}), encoding="utf-8")
+            cache_path = root / ".local/state/conflux/v2/catalog_cache.json"
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps({
+                "local:antigravity": dict(
+                    agent="antigravity", environment="local", status="ok",
+                    cachedAt=int(time.time()),
+                    models=[dict(id="m", resolvedModel="m", efforts=[], effortsKnown=True)])
+            }), encoding="utf-8")
             orca = fake_orca(root / 'orca',
                 "from pathlib import Path\n"
                 "Path('called').touch()\n"
@@ -101,11 +110,11 @@ class TokenGateTests(unittest.TestCase):
             for p in (brain, logs, sessions): p.mkdir()
             transcript = brain / 'a/.system_generated/logs/transcript.jsonl'
             transcript.parent.mkdir(parents=True)
-            transcript.write_text(json.dumps({'type': 'PLANNER_RESPONSE', 'created_at': NOW, 'input_tokens': 50, 'output_tokens': 0}), encoding="utf-8")
+            transcript.write_text(json.dumps({'type': 'PLANNER_RESPONSE', 'created_at': NOW, 'input_tokens': 30, 'output_tokens': 0}), encoding="utf-8")
             (sessions / 'one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 50, 'output_tokens': 0}}}}), encoding="utf-8")
             result = token_gate([brain], [logs], sessions, now, utc)
             self.assertFalse(result['agy_allowed_next'])
-            transcript.write_text(json.dumps({'type': 'PLANNER_RESPONSE', 'created_at': NOW, 'input_tokens': 49, 'output_tokens': 0}), encoding="utf-8")
+            transcript.write_text(json.dumps({'type': 'PLANNER_RESPONSE', 'created_at': NOW, 'input_tokens': 29, 'output_tokens': 0}), encoding="utf-8")
             self.assertTrue(token_gate([brain], [logs], sessions, now, utc)['agy_allowed_next'])
             (sessions / 'one.jsonl').write_text(json.dumps({'timestamp': NOW, 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 0, 'output_tokens': 0}}}}), encoding="utf-8")
             self.assertFalse(token_gate([brain], [logs], sessions, now, utc)['agy_allowed_next'])

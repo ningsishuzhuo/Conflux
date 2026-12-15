@@ -6,6 +6,12 @@ from pathlib import Path
 from conflux_safety_monitor import agy_coordinator, agy_safety_monitor
 
 
+def agy_codex_ratio():
+    try: ratio = float(os.environ.get("CONFLUX_AGY_CODEX_RATIO", "0.6"))
+    except ValueError: return 0.6
+    return ratio if 0 <= ratio < float("inf") else 0.6
+
+
 def source_dirs(values):
     if not values: raise ValueError('missing required data source')
     dirs = []
@@ -129,13 +135,11 @@ def token_gate(brain_dirs, log_dirs, sessions_dir, now, parse_time, prune_old=Fa
                                 if path.stat().st_mtime < window_start_ts: continue
                             except FileNotFoundError: continue
                         paths.add(path.resolve())
-    codex = sum(session_tokens(path, now, parse_time, strict=False) for path in sorted(paths))
-    agy_stats = agy_coordinator(brains, now, prune_old, strict=True)
-    agy = agy_stats['non_cache_tokens']
-    safety_stats = agy_safety_monitor(logs, now, prune_old, warn=False, strict=True)
+    codex = sum(session_tokens(path, now, parse_time, strict=False) for path in sorted(paths)); agy_stats = agy_coordinator(brains, now, prune_old, strict=True)
+    agy = agy_stats['non_cache_tokens']; safety_stats = agy_safety_monitor(logs, now, prune_old, warn=False, strict=True)
     rate = safety_stats['rate_limit_429']
     result = dict(agy_brain_dirs_count=len(brains), agy_log_dirs_count=len(logs), agy_non_cache_tokens=agy, codex_non_cache_tokens=codex,
-                  rate_limit_429=rate, agy_allowed_next=agy_stats['turns'] > 0 and codex > 0 and rate == 0 and agy < codex, agy_coordinator=agy_stats, agy_safety_monitor=safety_stats)
+                  rate_limit_429=rate, agy_allowed_next=agy_stats['turns'] > 0 and codex > 0 and rate == 0 and agy < agy_codex_ratio() * codex, agy_coordinator=agy_stats, agy_safety_monitor=safety_stats)
     if debug_sources:
         result.update(agy_brain_dirs=[str(p) for p in brains], agy_log_dirs=[str(p) for p in logs])
     return result

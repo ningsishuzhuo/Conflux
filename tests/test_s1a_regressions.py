@@ -283,6 +283,15 @@ print(json.dumps(dict(result=dict(dispatchId='live'+str(len(p.read_text().splitl
         self.orca_bin = fake_orca(self.home / "orca", "import sys,json\nprint(json.dumps({'dispatchId':'d1'}))\n")
         prefs = self.home / ".config/conflux/preferences.json"
         prefs.parent.mkdir(parents=True, exist_ok=True)
+        cache = self.home / ".local/state/conflux/v2/catalog_cache.json"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        now = int(time.time())
+        cache.write_text(json.dumps({
+            f"local:{agent}": dict(agent=agent, environment="local", status="ok", cachedAt=now,
+                                   models=[dict(id="example", resolvedModel="example",
+                                                efforts=[], effortsKnown=True)])
+            for agent in ("codex", "antigravity", "claude", "dsh")
+        }), encoding="utf-8")
         return policy, prefs
 
     def _unfrozen_dispatch(self, policy, agent="codex", options=(), cwd=None):

@@ -38,6 +38,24 @@ def _routes(*routes):
 
 
 class GoDirectiveTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name).resolve()
+        self.enterContext(patch.dict(os.environ, {
+            "HOME": str(self.home), "USERPROFILE": str(self.home), **_NO_SESSION}))
+        os.environ.pop("CONFLUX_CATALOG_CACHE", None)
+        cache = self.home / ".local/state/conflux/v2/catalog_cache.json"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        now = int(time.time())
+        cache.write_text(json.dumps({
+            f"local:{agent}": dict(agent=agent, environment="local", status="ok", cachedAt=now,
+                                   models=[dict(id=model, resolvedModel=model,
+                                                efforts=[], effortsKnown=True)
+                                           for model in ("example", "opus-pro")])
+            for agent in ("codex", "dsh", "claude", "antigravity")
+        }), encoding="utf-8")
+
     def _policy(self, root, routes):
         path = root / "policy.json"
         path.write_text(json.dumps({"routes": routes}), encoding="utf-8")
@@ -88,6 +106,15 @@ class GoDirectiveTests(unittest.TestCase):
             home = Path(tmp).resolve()
             work = home / "work"
             work.mkdir(parents=True)
+            cache = home / ".local/state/conflux/v2/catalog_cache.json"
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps({
+                f"local:{agent}": dict(agent=agent, environment="local", status="ok",
+                                       cachedAt=int(time.time()),
+                                       models=[dict(id="example", resolvedModel="example",
+                                                    efforts=[], effortsKnown=True)])
+                for agent in ("codex", "dsh", "claude", "antigravity")
+            }), encoding="utf-8")
             env = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
                        CONFLUX_POLICY=str(ROOT / "policy.json"),
                        CONFLUX_LEDGER=str(home / "ledger.jsonl"))

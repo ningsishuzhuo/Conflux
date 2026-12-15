@@ -188,7 +188,8 @@ def is_entry_fresh(entry, agent=None, now=None, ttl=None):
 
 
 def intersect_policy(policy, catalog, environment="local", now=None, ttl=None, with_unlisted=False):
-    """Exact intersection of policy routes and discovered Orca catalog. Never auto-expands policy.
+    """Exact intersection of materialized policy routes and discovered Orca catalog.
+    Wildcards are expanded at policy load; this view never expands policy itself.
 
     By default the unauthorized discovered models are reported only as
     `discovered_unlisted_count`; pass with_unlisted=True to also include the

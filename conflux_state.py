@@ -4,6 +4,8 @@ from pathlib import Path
 from conflux_handoff import exclusive_lock
 from conflux_policy import load_policy, load_routes, unique_fields
 
+FAILED_RESULTS = frozenset(("failed", "failure", "error", "stopped", "cancelled", "canceled", "abandoned"))
+
 
 class Reason(ValueError):
     """Sanitized, machine-readable rejection reason (never carries host data)."""
@@ -311,6 +313,7 @@ def _auto_qualifications(state, loaded):
     """Static candidates from the local policy; paid routes skipped, pools returned."""
     if loaded is None:
         return [], None
+    from conflux_routing import _policy_pool_trust
     routes, pool_cfg = loaded
     budget = state.get("budget") or {}
     pools, quals = set(pool_cfg), []
@@ -320,6 +323,7 @@ def _auto_qualifications(state, loaded):
         pools.add(pool)
         if item.get("billing") == "paid" or pool not in budget:
             continue
+        trusted = route[0] == "dsh" and _policy_pool_trust(pool, {}, routes, pool_cfg)[1]
         for node in state["nodes"].values():
             card = node["card"]
             review = card.get("role") == "review" or card.get("independent") is True
@@ -330,6 +334,8 @@ def _auto_qualifications(state, loaded):
                 risks=sorted({card.get("risk"), "low", "medium", "high"} - {None}),
                 allowed=True, available=True, local=True, pool=pool, channel=pool,
                 cost=1, seconds=60, quality=1)
+            if route[0] == "dsh":
+                candidate["poolQualified"] = bool(trusted)
             if review:
                 candidate["independent"] = True
             quals.append(candidate)
@@ -898,8 +904,9 @@ sync_run = pull_sync
 def ready_nodes(s):
     """Dispatchable nodes in freeze order: pending, deps met, nothing in flight.
 
-    A node with any attempt history is never auto-dispatched by ``next``:
-    done attempts await accept, absent/returned attempts need the explicit
+    A node with attempt history is not auto-dispatched except when its latest
+    attempt is a failed terminal result (non-operate, re-dispatched): done
+    attempts await accept, absent/returned attempts need the explicit
     takeover/rework ceremonies of the managed dispatch path.
     """
     ready = []
@@ -931,7 +938,9 @@ def ready_nodes(s):
         if any(isinstance(a, dict) and a.get("result") in ("launching", "unknown", "running")
                for a in attempts):
             continue
-        if attempts:
+        latest = attempts[-1] if attempts else None
+        if attempts and not (isinstance(latest, dict) and latest.get("result") in FAILED_RESULTS
+                             and card.get("role") != "operate"):
             continue
         ready.append(name)
     return ready
@@ -1021,6 +1030,8 @@ _FIX_HINTS = {
                                    "separate from the implementer, then accept; self-review never passes"),
     "no_eligible_candidate": ("fix=stop dispatching this node and report the rejected= counts; "
                              "retry only after eligibility changes"),
+    "directive_unmatched": ("fix=check the --user-directive / userDirective model name against the live "
+                            "Orca catalog and policy.json model routes; omit the model name or use an exact catalog id"),
     "dispatch_paused": "fix=stop dispatching this node; retry only after eligibility or pool measurements change",
     "inflight_attempt": ("fix=wait for the in-flight attempt to settle or reconcile its dispatchId "
                          "before launching again; aged runs with no active worker are stale and may close cleanly"),
@@ -1125,7 +1136,7 @@ _V2_SCHEMAS = {
                      action="make", target="out", spec="/absolute/spec.txt", authorized=True,
                      pools={"main": dict(balance=90, closing=0, expires=4000000000, unmetered=False)})),
     "receipt": dict(
-        description="record an attempt outcome (done or confirmed absent)",
+        description="record an attempt outcome (done, failed or confirmed absent)",
         required=_WRITE_FIELDS + ["node", "attempt", "message", "dispatch", "result", "evidence", "stopped"],
         optional=_OPTIONAL_FIELDS + ["actual", "coordActual", "execActual", "executor", "retry", "verdict"],
         example=dict(project="p", task="t", run="r", owner="coord", epoch=1, version=1, node="a",

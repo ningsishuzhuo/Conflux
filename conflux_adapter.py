@@ -166,6 +166,43 @@ def has_disabled_for_agent(prefs, agent, role, domain):
     return has_tier_for_agent(prefs, agent, "disabled", role, domain)
 
 
+def has_disabled_match(prefs, agent, model, resolved_model=None):
+    """Return True if any disabled rule matches agent and model/resolvedModel.
+
+    Unfrozen direct dispatch has no role/domain/effort context, so scoped
+    disabled rules (roles/domains/effort/modes) still hard-block instead of
+    being skipped; ``default`` conservatively matches any disabled rule for
+    the agent.
+    """
+    for rule in (prefs or {}).get("rules", []):
+        if rule.get("agent") != agent or rule.get("tier") != "disabled":
+            continue
+        if model == "default" or "model" not in rule or rule["model"] in (model, resolved_model):
+            return True
+    return False
+
+
+def match_unfrozen_preference(prefs, agent, model, resolved_model=None):
+    """Conservative match for unfrozen dispatch without role/domain/effort.
+
+    Ignores roles/domains/effort/modes and selects the strictest matched tier
+    while merging ``requirePaid``; ``default`` matches every rule for the
+    agent, and concrete models match rules without a model or matching the
+    model id/resolvedModel.
+    """
+    matched = []
+    for rule in (prefs or {}).get("rules", []):
+        if rule.get("agent") != agent:
+            continue
+        if model != "default" and "model" in rule and rule["model"] not in (model, resolved_model):
+            continue
+        matched.append(rule)
+    if not matched:
+        return None
+    tier = min((rule["tier"] for rule in matched), key=TIER_STRICTNESS.__getitem__)
+    return dict(tier=tier, requirePaid=any(rule.get("requirePaid") for rule in matched))
+
+
 def has_avoid_for_agent(prefs, agent, role, domain):
     """Return True if any avoid rule applies to this agent/role/domain (blocks default bypass)."""
     return has_tier_for_agent(prefs, agent, "avoid", role, domain)
@@ -191,7 +228,8 @@ def check_channel(agent, model, effort, mode, card, candidate, policy_item, agy_
         return False, "invalid_mode"
     directive = bool(user_directive) or bool(card.get("userDirective"))
     if agent == "dsh":
-        if not directive and (card["risk"] != "low" or card["role"] in ("review", "operate", "coordinate")):
+        if not directive and (card["role"] not in ("research", "verify", "make", "design")
+                              or card["risk"] not in ("low", "medium")):
             return False, "dsh_role_or_risk"
         if not directive and candidate.get("poolQualified") is not True:
             return False, "dsh_unqualified"

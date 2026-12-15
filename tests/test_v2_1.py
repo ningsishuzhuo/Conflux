@@ -881,7 +881,8 @@ print(json.dumps(out))
                           spec=str(self.spec), authorized=True, pools=mixed)
         self.assertEqual(res_mr["agent"], "dsh")
         self.assertEqual(res_mr["effort"], "off")
-        # On make role: adapter blocks dsh in default pool, so codex wins in the same mixed pool
+        # On make role: default auto-enumeration still only allows dsh research/verify
+        # low+read, so codex wins in the same mixed pool (explicit candidates may use dsh).
         self.key["run"] = "r-mixed-make"
         self.write = dict(owner="one", epoch=1, version=1)
         self.cli("freeze", **(self.freeze | dict(nodes={"a": self.card | dict(role="make")})))

@@ -45,6 +45,20 @@ class DispatchTests(unittest.TestCase):
         ]
         self.write_policy()
         self.write_stub()
+        self.catalog = self.root / "catalog.json"
+        now = int(time.time())
+        self.catalog.write_text(json.dumps({
+            f"local:{agent}": dict(agent=agent, environment="local", status="ok", cachedAt=now,
+                                   models=[dict(id=model, resolvedModel=model,
+                                                efforts=[], effortsKnown=True)
+                                           for model in ("example", "default", "opus-pro")])
+            for agent in ("codex", "dsh", "claude", "antigravity")
+        }), encoding="utf-8")
+
+    def env(self):
+        return dict(os.environ, HOME=str(self.root.resolve()),
+                    USERPROFILE=str(self.root.resolve()),
+                    CONFLUX_CATALOG_CACHE=str(self.catalog))
 
     def write_policy(self):
         self.policy.write_text(json.dumps({"routes": self.routes}), encoding="utf-8")
@@ -65,7 +79,7 @@ class DispatchTests(unittest.TestCase):
              "--agent", agent, "--profile", "default", "--model", model,
              "--cwd", str(cwd or self.root), "--orca-bin", str(self.stub),
              *options, "--", *native],
-            capture_output=True, text=True, env=dict(os.environ, HOME=str(self.root.resolve()), USERPROFILE=str(self.root.resolve())),
+            capture_output=True, text=True, env=self.env(),
         )
 
     def assert_called(self, agent, *native):
@@ -171,7 +185,7 @@ class DispatchTests(unittest.TestCase):
         command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
                    "--agent", "codex", "--profile", "default", "--model", "example",
                    "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
-        with subprocess.Popen(command, env=dict(os.environ, HOME=str(self.root.resolve()), USERPROFILE=str(self.root.resolve())),
+        with subprocess.Popen(command, env=self.env(),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             try:
                 with selectors.DefaultSelector() as selector:
@@ -198,7 +212,7 @@ class DispatchTests(unittest.TestCase):
         command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
                    "--agent", "codex", "--profile", "default", "--model", "example",
                    "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
-        with subprocess.Popen(command, env=dict(os.environ, HOME=str(self.root.resolve()), USERPROFILE=str(self.root.resolve())),
+        with subprocess.Popen(command, env=self.env(),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             child_pid = None
             try:
@@ -246,7 +260,7 @@ class DispatchTests(unittest.TestCase):
         command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
                    "--agent", "codex", "--profile", "default", "--model", "example",
                    "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
-        with subprocess.Popen(command, env=dict(os.environ, HOME=str(self.root.resolve()), USERPROFILE=str(self.root.resolve())),
+        with subprocess.Popen(command, env=self.env(),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             blocked, other = (process.stdout, process.stderr) if saturated_fd == 1 else (process.stderr, process.stdout)
             try:
@@ -283,7 +297,7 @@ class DispatchTests(unittest.TestCase):
         command = [sys.executable, str(CLI), "dispatch", "--policy", str(self.policy),
                    "--agent", "codex", "--profile", "default", "--model", "example",
                    "--cwd", str(self.root), "--orca-bin", str(self.stub), "--"]
-        with subprocess.Popen(command, env=dict(os.environ, HOME=str(self.root.resolve()), USERPROFILE=str(self.root.resolve())),
+        with subprocess.Popen(command, env=self.env(),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             process.stdout.close()
             try:
@@ -311,7 +325,7 @@ class DispatchTests(unittest.TestCase):
                        contract="secret", nodes={"a": card}, next="review", title="demo",
                        budget={"x": 1}, decisions=["no publish"])
         subprocess.run([sys.executable, str(CLI), "v2", "freeze"], cwd=self.root,
-                       env=dict(os.environ, HOME=str(self.root.resolve()), USERPROFILE=str(self.root.resolve())), input=json.dumps(request),
+                       env=self.env(), input=json.dumps(request),
                        text=True, capture_output=True, check=True)
         path = self.root / ".local/state/conflux/v2/runs.json"
         before = path.read_bytes()

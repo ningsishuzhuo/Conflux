@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import time
 from datetime import datetime, timezone
-from conflux_state import fingerprint, require, line, label, _amount_value, _is_stale_run
+from conflux_state import fingerprint, require, line, label, _amount_value, _is_stale_run, FAILED_RESULTS
 from conflux_routing import (
     attempts, amount, remaining, stage_budget_remaining,
     stage_cap_remaining, actual_pool_id, _attempt_pool_spent, _pool_unit,
@@ -23,7 +23,9 @@ _TEMPLATE_VERDICT_RE = re.compile(
     r"|REQUEST_CHANGES\s*(?:或|or|\||/|、)\s*(?:VERDICT\s*[:：]\s*)?APPROVE)(?![A-Za-z0-9_])", re.I)
 _SYNC_RESULTS = ("launching", "unknown", "running")
 _SUCCESS_STATES = {"succeeded", "success", "completed", "complete", "done", "passed"}
-_FAILURE_STATES = {"failed", "failure", "error", "stopped", "cancelled", "canceled", "abandoned"}
+_FAILURE_STATES = {"failed", "failure", "error", "stopped", "cancelled", "canceled", "abandoned",
+                   "crashed", "crash", "lost", "timeout", "timed_out", "timedout",
+                   "aborted", "killed", "terminated"}
 _RUNNING_STATES = {"running", "in_progress", "in-progress", "launching", "pending", "queued",
                    "dispatched", "started", "working", "active", "live"}
 _TEXT_KEYS = ("body", "text", "content", "message", "subject", "summary", "output", "details",
@@ -114,12 +116,14 @@ def _priority_text(data):
 
 
 def _sanitize_evidence(text, dispatch, state=None):
-    raw = text if isinstance(text, str) and text.strip() else (
-        f"orca worker-show succeeded dispatch={dispatch} state={state or 'succeeded'}")
+    state_text = state or "succeeded"
+    status = "failed" if state_text.lower() in _FAILURE_STATES else "succeeded"
+    fallback = f"orca worker-show {status} dispatch={dispatch} state={state_text}"
+    raw = text if isinstance(text, str) and text.strip() else fallback
     cleaned = re.sub(r"(?i)\b(token|secret|password|api[_-]?key)\s*[:=]\s*\S+", r"\1=隐藏", raw)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     cleaned = "".join(ch for ch in cleaned if ch == " " or ord(ch) >= 32)
-    return (cleaned or f"orca worker-show succeeded dispatch={dispatch}")[:240]
+    return (cleaned or fallback)[:240]
 
 
 def _state_text(value):
@@ -184,13 +188,14 @@ def parse_worker_show(data, dispatch_id=None):
         succeeded = True
     else:
         succeeded = False
+    failed = any(v in _FAILURE_STATES for v in (*primary, *secondary, *liveness))
     text = _priority_text(root)
     state = (primary or secondary or [None])[0] if (primary or secondary) else None
     observations = rate_limit_429_observations(root)
     rate_limited = bool(observations) or any(
         RATE_LIMIT_429_RE.search(value)
         for _key, value in _walk_strings_deep(root) if isinstance(value, str))
-    return dict(succeeded=succeeded, state=state, liveness=(liveness or [None])[0],
+    return dict(succeeded=succeeded, failed=failed, state=state, liveness=(liveness or [None])[0],
                 dispatchId=(dispatch_id or (ids or [None])[0]), text=text,
                 verdict=_extract_verdict(root, text),
                 rateLimited429=rate_limited,
@@ -489,7 +494,19 @@ def pull_sync(s, environment=None, timeout=15, runner=None, **kw):
             # uncooled sibling; termination still requires a success state.
             observed_429 = _observe_rate_limit_429(s, a, parsed, now, card)
             if not parsed.get("succeeded"):
-                if observed_429:
+                if parsed.get("failed"):
+                    a["result"] = "failed"
+                    a["stopped"] = True
+                    a["end"] = now
+                    a["evidence"] = parsed["evidence"]
+                    if not a.get("message"):
+                        suffix = re.sub(r"[^\w.-]", "-", dispatch)[:80]
+                        a["message"] = f"orca-pull-{suffix}" if suffix else "orca-pull"
+                    a["receiptSource"] = "orca-worker-show"
+                    if isinstance(parsed.get("state"), str) and parsed["state"].strip():
+                        a["failureState"] = parsed["state"]
+                    synced.append(dispatch)
+                elif observed_429:
                     synced.append(dispatch)
                 continue
             if a.get("result") not in _SYNC_RESULTS:
@@ -854,13 +871,16 @@ def event(op, s, q, runs):
             if old["target"] == a["target"]:
                 require(old["result"] != "unknown", "target_conflict")
                 if old["action"] == a["action"]:
-                    require(old["result"] == "absent" and old in history, "target_conflict")
+                    require((old["result"] == "absent" or old["result"] in FAILED_RESULTS)
+                            and old in history, "target_conflict")
         if history and history[-1]["result"] == "absent":
             require(q.get("takeover") is True and sum(x["result"] == "absent" for x in history) == 1,
                     "takeover_required")
             require(all(history[-1][k] == a[k] for k in ("action", "target")), "takeover_mismatch")
         elif history and history[-1]["result"] in ("unknown", "launching"):
             require(False, "inflight_attempt")
+        elif history and history[-1]["result"] in FAILED_RESULTS:
+            require(node["card"]["role"] != "operate", "lane_upgrade_required")
         elif history:
             require(history[-1]["result"] == "done" and node["acceptance"] in ("returned", "void"),
                     "invalid_field:acceptance")
@@ -994,7 +1014,7 @@ def event(op, s, q, runs):
     elif op == "receipt":
         a = history[-1]
         require(q.get("attempt") == a["attempt"], "attempt_mismatch")
-        require(q.get("result") in ("done", "absent"), "invalid_field:result")
+        require(q.get("result") in ("done", "absent", "failed"), "invalid_field:result")
         verdict = q.get("verdict")
         verdict_ok = isinstance(verdict, str) and verdict.strip().upper() in ("APPROVE", "REQUEST_CHANGES")
         if (a["result"] == "done" and q["result"] == "done" and node["card"].get("role") == "review"
@@ -1262,7 +1282,7 @@ def progress(s, data):
                  verify="验证", review="独立审阅", operate="操作")
     states = dict(pending="待核验", passed="通过", returned="打回", void="作废", waived="豁免",
                   done="已执行", absent="确认未发生", unknown="待对账", launching="启动中", accepted="已采纳",
-                  rejected="已拒绝", deferred="暂缓")
+                  rejected="已拒绝", deferred="暂缓", failed="失败")
     rows = [f"进度 v{s['version']} · 已通过 {data['passed']} / {data['total']} · "
             f"{stamp(s['updated'])} UTC · 历时 {data['wall']}s · 去重 {data['busy']}s",
             "", "| 阶段 | 执行者 | 模型/档位 | 依据 | 协调成本 | 执行成本 | 可信度 | 开始时间 | 结束时间 | 状态/反馈 | 验收证据 |",
@@ -1283,7 +1303,7 @@ def progress(s, data):
             coord_cell, exec_cell, cred_cell = cost_pair_and_cred(a)
             end_cell = stamp(a.get("end"))
             if a:
-                phase += f" #{i} " + states[a["result"]]
+                phase += f" #{i} " + states.get(a["result"], a["result"])
                 if "end" in a:
                     end_cell += f' ({a["end"] - a["start"]}s)'
                 e_cur = (plan.get("currency") or plan.get("unit") or a.get("currency") or a.get("unit")) if isinstance(plan, dict) else (a.get("currency") or a.get("unit"))

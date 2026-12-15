@@ -102,7 +102,7 @@ class PullSyncTests(unittest.TestCase):
         self.assertEqual(pull_sync(s, runner=runner), [])
         self.assertEqual(len(calls), 1)
 
-    def test_running_failed_and_errors_leave_attempt_untouched(self):
+    def test_running_and_errors_leave_untouched_but_terminal_failure_recorded(self):
         s = _state({"a": _card()})
         s["nodes"]["a"]["attempts"] = [
             _attempt("a1", "ctx-run", "unknown"),
@@ -116,9 +116,12 @@ class PullSyncTests(unittest.TestCase):
             "ctx-err": OSError("orca unavailable"),
             "ctx-rc": (3, {"result": {"dispatchId": "ctx-rc", "state": "succeeded"}}),
         })
-        self.assertEqual(pull_sync(s, runner=runner), [])
-        self.assertEqual([a["result"] for a in s["nodes"]["a"]["attempts"]],
-                         ["unknown", "launching", "unknown", "running"])
+        self.assertEqual(pull_sync(s, runner=runner), ["ctx-bad"])
+        attempts = s["nodes"]["a"]["attempts"]
+        self.assertEqual([a["result"] for a in attempts],
+                         ["unknown", "failed", "unknown", "running"])
+        self.assertIs(attempts[1]["stopped"], True)
+        self.assertEqual(attempts[1]["failureState"], "failed")
 
     def test_attempt_without_dispatch_is_skipped(self):
         s = _state({"a": _card()})
@@ -659,6 +662,13 @@ class NextAndGoCommandTests(unittest.TestCase):
         policy.write_text(json.dumps({"routes": [
             dict(agent="claude", profile="default", model="example",
                  billing="paid", keep_open_default=False)]}), encoding="utf-8")
+        cache_path = self.home / ".local/state/conflux/v2/catalog_cache.json"
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        data["local:claude"] = dict(agent="claude", environment="local", status="ok",
+                                    cachedAt=int(time.time()),
+                                    models=[dict(id="example", resolvedModel="example",
+                                                 efforts=[], effortsKnown=True)])
+        cache_path.write_text(json.dumps(data), encoding="utf-8")
         env = dict(self.env, CONFLUX_POLICY=str(policy))
         proc = self.cli(["go", "--role", "verify", "--spec-stdin", "--cwd", str(self.work)],
                         inp="spec body", env=env)
@@ -674,6 +684,24 @@ class NextAndGoCommandTests(unittest.TestCase):
 
 class GoPickRouteTests(unittest.TestCase):
     """S3: `go` routing must use the real token gate and policy-derived trust."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name).resolve()
+        self.enterContext(patch.dict(os.environ, {
+            "HOME": str(self.home), "USERPROFILE": str(self.home)}))
+        os.environ.pop("CONFLUX_CATALOG_CACHE", None)
+        cache = self.home / ".local/state/conflux/v2/catalog_cache.json"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        now = int(time.time())
+        cache.write_text(json.dumps({
+            f"local:{agent}": dict(agent=agent, environment="local", status="ok", cachedAt=now,
+                                   models=[dict(id=model, resolvedModel=model,
+                                                efforts=[], effortsKnown=True)
+                                           for model in ("example", "opus-pro")])
+            for agent in ("codex", "dsh", "claude", "antigravity")
+        }), encoding="utf-8")
 
     def _policy(self, root, routes):
         path = root / "policy.json"

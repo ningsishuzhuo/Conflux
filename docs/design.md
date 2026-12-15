@@ -2,7 +2,7 @@
 
 ## 定位
 
-Conflux 是 MIT 许可的开源项目，由 Orca 原生执行底座、Python 标准库薄策略 CLI、跨仓自包含的按需技能（热层 ≤120 行，冷层 ≤150 行）及薄入口组成。面向单人维护，生产代码以非空非注释行计数，由单测校验 `conflux_policy.py` ≤ 50 行、`conflux.py` ≤ 200 行、`conflux_handoff.py` ≤ 90 行、`conflux_usage.py` ≤ 150 行、`conflux_safety_monitor.py` ≤ 150 行。`conflux_usage.py`、`conflux_wait.py` 和 `conflux_handoff.py` 已近行数上限。路径由调用方传入或从运行环境解析，禁止硬编码个人路径或密钥。
+Conflux 是 MIT 许可的开源项目，由 Orca 原生执行底座、Python 标准库薄策略 CLI、跨仓自包含的按需技能（热层 ≤120 行，冷层 ≤150 行）及薄入口组成。面向单人维护，生产代码以非空非注释行计数，由单测校验 `conflux_policy.py` ≤ 50 行、`conflux.py` ≤ 200 行、`conflux_handoff.py` ≤ 90 行、`conflux_usage.py` ≤ 150 行、`conflux_safety_monitor.py` ≤ 150 行、`conflux_token_gate.py` ≤ 150 行。`conflux_usage.py`、`conflux_wait.py` 和 `conflux_handoff.py` 已近行数上限。路径由调用方传入或从运行环境解析，禁止硬编码个人路径或密钥。
 
 ## 七岗位解耦与渠道适配
 
@@ -11,11 +11,11 @@ Conflux 是 MIT 许可的开源项目，由 Orca 原生执行底座、Python 标
 | 岗位/层级 | 职责与约束 |
 | --- | --- |
 | 唯一协调者（当前合格交互会话） | 以沟通决策为主，长上下文/独立批量工作主动委派；按双向增量成本（协调+执行）与时限比较工具直做、在途复用、委派与并行，不以减少派单为目标；独立审查须由新上下文 worker 承担。 |
-| 通用执行与审查岗位 | 调研、设计、制作、验证、独立审阅与外部操作均通过 `conflux v2 dispatch` 在 `policy.json` 精确交集内联合选择模型、effort、渠道与环境，无固定模型硬绑或平局偏袒。 |
-| 渠道适配器（`conflux_adapter.py`） | 隔离各渠道与默认池硬约束（允许新增已授权渠道并兼容混池，如 DSH 低风险与非独审/非操作约束、AGY 五小时非缓存 token 与 429 门禁、Claude/Opus 付费门禁、`default` 禁传 effort）。 |
-| 仓外个人偏好（`preferences.json`） | 可选配置优先、避让、仅 Chat 或受限须付费规则，仅在策略交集内收窄与排序，绝不写入公共算法，也不被本地实绩自动覆盖。 |
+| 通用执行与审查岗位 | 调研、设计、制作、验证、独立审阅与外部操作均通过 `conflux v2 dispatch` 在加载期材料化的 `policy.json` 路由（`model` 支持目录通配符，字面规则优先）内联合选择模型、effort、渠道与环境，无固定模型硬绑或平局偏袒。 |
+| 渠道适配器（`conflux_adapter.py`） | 隔离各渠道与默认池硬约束（允许新增已授权渠道并兼容混池，如 DSH 无指令仅 `research`/`verify`/`make`/`design` 且低/中风险、禁 `review`/`operate`/`coordinate` 与高风险，自动枚举仍仅 `research`/`verify` 低风险只读；AGY 五小时非缓存 token（默认严格 `< 0.6 × codex`）与 429 门禁；Claude/Opus 付费门禁按 `id` 与 `resolvedModel` 双字段核对；`default` 禁传 effort）。 |
+| 仓外个人偏好（`preferences.json`） | 可选配置优先、避让、仅 Chat 或受限须付费规则，仅在加载期材料化的策略路由内收窄与排序，绝不写入公共算法，也不被本地实绩自动覆盖。 |
 
-UTC 滚动窗口为 `now − 5h < ts ≤ now`。账本中成功派单次数只作展示。AGY 门禁按非缓存 token 判断：AGY 输入加输出，Codex 输入减缓存输入加输出；须满足 `agy_non_cache_tokens < codex_non_cache_tokens` 且无 429。缺少或无法读取数据源、Codex 为零或统计失败均拒绝。AGY 缓存骤降和 300 万 token 另作软告警。
+UTC 滚动窗口为 `now − 5h < ts ≤ now`。账本中成功派单次数只作展示。AGY 门禁按非缓存 token 判断：AGY 输入加输出，Codex 输入减缓存输入加输出；默认须满足 `agy_non_cache_tokens < 0.6 × codex_non_cache_tokens`（`CONFLUX_AGY_CODEX_RATIO` 可覆盖，严格小于）且无 429。缺少或无法读取数据源、Codex 为零或统计失败均拒绝。AGY 缓存骤降和 300 万 token 另作软告警。
 
 独立审查和 AGY 门禁见 [权威规则](../.agents/skills/autonomy/references/authoritative-rules.md)。
 
@@ -23,8 +23,9 @@ Unix 安装器管理九条软链，包括 Antigravity Desktop 的两条 `~/.gemi
 
 ## 派单与交接
 
-- 冻结后唯一派单入口为 `v2 dispatch`。可选本地能力目录和精确策略分离，显式配置错误拒绝；缺省目录不存在时仅对低风险只读节点按实测池和策略生成保守候选。持 V2 状态锁完成双向增量成本与时限选路（协调/执行成本分列并报告可信度，无实测不虚构）、基于可信同单位趋势与剩余时间/工作及负载去重的动态沟通预留、实际共享池跨池软偏好（未知保守不锁死、明显优势可同池）、原子预留（受池余额、Run 预算与阶段预算约束）、Orca 启动及回执绑定，90 秒超时保留未知锁。增量验证、证据失效与 `handoff` 均按风险分层。进度仅输出精简纯文本对话 Markdown 表格。
-- 未冻结底层 `dispatch` 依次执行静态策略与前置检查、原样派发 Orca、成功回执记账。精确匹配 `(agent, profile, model)`，验证工作目录，付费路由须有本次显式授权，拒绝透传参数覆盖已校验的字段。启动映射和透传边界见 [CLI 契约](cli-contract.md)。授权理由与日志均禁止携带密钥。
+- 冻结后唯一派单入口为 `v2 dispatch`。策略加载时展开 `model` 通配符（目录不可用、过期、零匹配或命中付费模型均 fail-closed，字面路由优先，付费模型按 `id` 与 `resolvedModel` 双字段拒绝），绑定 `paid` 或混合计费的池永不信任；缺省目录不存在时仅对低风险只读节点按实测池和策略生成保守候选。持 V2 状态锁完成双向增量成本与时限选路（协调/执行成本分列并报告可信度，无实测不虚构）、基于可信同单位趋势与剩余时间/工作及负载去重的动态沟通预留、实际共享池跨池软偏好（未知保守不锁死、明显优势可同池）、原子预留（受池余额、Run 预算与阶段预算约束）、Orca 启动及回执绑定，90 秒超时保留未知锁。增量验证、证据失效与 `handoff` 均按风险分层。进度仅输出精简纯文本对话 Markdown 表格。
+- 内部/应急底层 `dispatch` 依次执行策略加载与前置检查、原样派发 Orca、成功回执记账。精确匹配 `(agent, profile, model)`（通配已材料化，字面优先），验证工作目录，付费路由（策略 `paid` 或模型 `id`/`resolvedModel` 命中）须有本次显式授权，`--user-directive` 即免另传 `--authorize-paid`，`disabled` 硬拦截与账本记账仍不可绕过；拒绝透传参数覆盖已校验的字段。启动映射和透传边界见 [CLI 契约](cli-contract.md)。授权理由与日志均禁止携带密钥。
+- 选路与回执补充：用户点名精确模型按实时目录解析（`id`/`resolvedModel`），未命中报 `directive_unmatched`；同一节点同一代理连续失败 2 次触发连败降级（有未冷却候选时切其他代理），`pull_sync` 记录 `worker-show` 终态失败，失败尝试可重派（`operate` 除外）；派发任务标题强制单次 `[role] ` 前缀。
 - 仅未冻结底层入口的切片 2 用已落账记录检查窗口。Orca 调用在锁外执行，派单前短暂获取并释放锁，成功拿到 `dispatchId` 后再次加锁，按该 ID 去重并原子追加一行。并行准入可能看到同一账本快照，比例检查按各次准入可见的已完成记录执行。失败或未知原样返回 Orca 输出与退出码，由操作者通过 Orca 原生 `request-show` 与 `--retry-request` 恢复，Conflux 不预记、不冻结、不重放。
 - Orca 独占 Run、Task、Worker、Dispatch 状态、终态、事件和资源回收。协调者以 `worker_done` 主动送达为准，从 Orca 核验终态。同一 runtime 的普通 Run 用 `run-use` 交权，原 owner 先停写，新 owner 回读 owner 和 generation。跨 runtime 固定原 owner，由接手方承接具体 Task。
 - `usage` 只读输出窗口计数和实际比例，并可从指定 Codex JSONL 读取 `token_count`。按会话累计值的变化去重取增量，保留窗前基线，基线缺失或计数回退时标记缺失。Antigravity 从五小时内有效轮次统计输入、缓存读取和输出，并报告缓存命中比例与 120K 上下文交接软提示。可重复传入 `--agy-log-dir`，wrapper 默认使用 `CONFLUX_AGY_LOG_DIR`（按系统路径分隔符分隔）或自动发现本机 AGY 日志目录；直接调用未传目录时省略 `agy_safety_monitor`。该字段统计五小时窗口内 `sir_flash_lite_calls`、`stage3_calls`、`stage3_trajectory_chars` 和日志中包含 HTTP 429 或 RESOURCE_EXHAUSTED 的行数 `rate_limit_429`；出现限流或 Stage 3 调用至少 5 次时设置 `safety_monitor_warning` 并向 stderr 输出软告警。`cache_drops` 保留总数，`same_model_cache_drops` 和 `model_switch_drops` 分别统计同模型或未知模型、跨模型的骤降。

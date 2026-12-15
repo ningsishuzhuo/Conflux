@@ -21,6 +21,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from conflux_materialize import DirectiveUnmatched, model_requires_paid, prefixed_task_title, resolve_directive_model, validate_route_catalog
+
 _READONLY_ROLES = ("research", "verify")
 _BANNED_FLAGS = ("--write", "--external-write", "--multi", "--resume")
 _BILLING_RANK = {"low_cost": 0, "subscription": 1, "paid": 2}
@@ -132,17 +134,38 @@ def _write_spec(data):
 def _pick_route(policy_path, prefs, role, user_directive, authorize_paid):
     """Return (route_tuple, route_dict) for the best eligible read-only route."""
     from conflux_adapter import check_channel, match_preference
+    from conflux_catalog import load_cache
     from conflux_policy import load_policy
-    from conflux_routing import _policy_pool_trust, agy_ready
-    routes, _pool_cfg = load_policy(policy_path)
-    directive = user_directive.strip() or authorize_paid.strip()
+    from conflux_routing import _policy_pool_trust, _pool_billing_tier, agy_ready
+    routes, pool_cfg = load_policy(policy_path)
+    user_text = user_directive.strip()
+    directive = user_text or authorize_paid.strip()
     directive_tokens = _directive_tokens(user_directive, authorize_paid)
+    orca_bin = os.environ.get("CONFLUX_ORCA_BIN") or shutil.which("orca") or "orca"
+    catalog_cache = load_cache()
+    directive_pick = None
+    if user_text:
+        try:
+            directive_pick = resolve_directive_model(
+                user_text, routes, catalog=catalog_cache, environment="local", orca_bin=orca_bin)
+        except DirectiveUnmatched:
+            from conflux_state import Reason
+            raise Reason("directive_unmatched") from None
+    target_keys = ({tuple(match["route"]) for match in directive_pick["matches"]}
+                   if directive_pick else None)
     card = dict(role=role, domain="code", difficulty="M", permission="read", risk="low", tools=[])
     ranked = []
     agy_state = {}
     for route_tuple, item in routes.items():
+        if target_keys is not None and route_tuple not in target_keys:
+            continue
         agent, profile, model = route_tuple
-        rule = match_preference(prefs, agent, model, None, role, "code") if prefs else None
+        ok_cat, resolved_model, _cat_reason = validate_route_catalog(
+            agent, model, catalog=catalog_cache, environment="local", orca_bin=orca_bin)
+        if not ok_cat:
+            continue
+        rule = match_preference(prefs, agent, model, None, role, "code",
+                                resolved_model) if prefs else None
         tier = rule["tier"] if rule else "normal"
         priority = rule["priority"] if rule else 10
         if tier == "disabled":
@@ -151,10 +174,13 @@ def _pick_route(policy_path, prefs, role, user_directive, authorize_paid):
             continue
         if rule and rule.get("requirePaid") and item["billing"] != "paid":
             continue
-        if item["billing"] == "paid" and not (authorize_paid.strip() or user_directive.strip()):
-            continue
         pool_id = item.get("pool") or agent
-        _configured, trusted = _policy_pool_trust(pool_id, {}, routes, _pool_cfg)
+        tier = _pool_billing_tier(pool_id, routes, pool_cfg)
+        paid = (item["billing"] == "paid" or tier in ("paid", "mixed")
+                or model_requires_paid(model, resolved_model))
+        if paid and not (authorize_paid.strip() or user_directive.strip()):
+            continue
+        _configured, trusted = _policy_pool_trust(pool_id, {}, routes, pool_cfg)
         candidate = dict(pool=pool_id, poolQualified=bool(trusted))
         ok, _ = check_channel(agent, model, None, None, card, candidate, item,
                               agy_ready, agy_state, user_directive.strip() or None)
@@ -212,8 +238,17 @@ def main_go(argv, ledger_default=None):
     try:
         picked = _pick_route(policy_path, prefs, args.role,
                              args.user_directive, args.authorize_paid)
-    except (OSError, ValueError) as error:
-        parser.error(f"cannot load policy: {error}")
+    except Exception as error:
+        from conflux_state import _fix_hint, reason
+        if reason(error) == "directive_unmatched":
+            print("reason=directive_unmatched", file=sys.stderr)
+            fix = _fix_hint("directive_unmatched")
+            if fix:
+                print(fix, file=sys.stderr)
+            return 2
+        if isinstance(error, (OSError, ValueError)):
+            parser.error(f"cannot load policy: {error}")
+        raise
     if picked is None:
         print("reason=no_eligible_candidate", file=sys.stderr)
         return 2
@@ -247,8 +282,8 @@ def main_go(argv, ledger_default=None):
         command = [binary, "orchestration", "worker-start", "--agent", agent]
         if model != "default":
             command += ["--model", model]
-        command += ["--task-title", args.task_title, "--spec-file", spec_path,
-                    "--environment", "local", "--json"]
+        command += ["--task-title", prefixed_task_title(args.role, args.task_title),
+                    "--spec-file", spec_path, "--environment", "local", "--json"]
         try:
             result = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL,
                                     capture_output=True, text=True, timeout=90)

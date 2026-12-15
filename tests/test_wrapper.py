@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from test_dispatch import fake_orca
@@ -41,6 +42,15 @@ class WrapperTests(unittest.TestCase):
             self.policy.read_text(encoding="utf-8").replace('"paid"', '"subscription"'),
             encoding="utf-8",
         )
+        cache = home / ".local/state/conflux/v2/catalog_cache.json"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        now = int(time.time())
+        cache.write_text(json.dumps({
+            f"local:{agent}": dict(agent=agent, environment="local", status="ok", cachedAt=now,
+                                   models=[dict(id="example", resolvedModel="example",
+                                                efforts=[], effortsKnown=True)])
+            for agent in ("codex", "dsh", "claude", "antigravity")
+        }), encoding="utf-8")
         orca = fake_orca(self.cwd / "fake orca", "import json, sys\n"
                          "print(json.dumps(dict(dispatchId='receipt', args=sys.argv[1:])))\n")
         self.dispatch = ("dispatch", "--agent", "claude", "--profile", "default",
@@ -54,7 +64,7 @@ class WrapperTests(unittest.TestCase):
     def test_dispatch_rejects_paid_route_using_home_policy(self):
         result = self.run_cli(*self.dispatch)
         self.assertEqual(result.returncode, 2)
-        self.assertIn("paid route requires --authorize-paid", result.stderr)
+        self.assertIn("paid route requires --authorize-paid or --user-directive", result.stderr)
         self.assertFalse(self.ledger.exists())
         self.assertFalse((self.cwd / "ledger.jsonl").exists())
 

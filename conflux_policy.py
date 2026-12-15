@@ -15,6 +15,11 @@ def unique_fields(pairs):
     return fields
 
 
+def requires_paid(agent, model, resolved_model=None):
+    text = f"{model or ''} {resolved_model or ''}".lower()
+    return str(agent or "").casefold() == "claude" or any(k in text for k in ("claude", "opus"))
+
+
 def load_policy(path):
     policy = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
     if not isinstance(policy, dict) or not {"routes"} <= set(policy) <= {"routes", "pools"} or not isinstance(policy["routes"], list):
@@ -24,27 +29,24 @@ def load_policy(path):
         raise ValueError("invalid policy pools")
     routes = {}
     for route in policy["routes"]:
-        if (
-            not isinstance(route, dict)
-            or not ROUTE_FIELDS <= set(route) <= ROUTE_FIELDS | ROUTE_OPTIONAL_FIELDS
-            or any(not isinstance(route[field], str) or not route[field].strip()
-                   for field in ROUTE_KEY)
-            or route["billing"] not in BILLING
-            or not isinstance(route["keep_open_default"], bool)
-            or ("pool" in route and (not isinstance(route["pool"], str) or not route["pool"].strip()))
-            or ("unmetered" in route and not isinstance(route["unmetered"], bool))
-        ):
+        if (not isinstance(route, dict) or not ROUTE_FIELDS <= set(route) <= ROUTE_FIELDS | ROUTE_OPTIONAL_FIELDS
+                or any(not isinstance(route[field], str) or not route[field].strip() for field in ROUTE_KEY)
+                or route["billing"] not in BILLING or not isinstance(route["keep_open_default"], bool)
+                or ("pool" in route and (not isinstance(route["pool"], str) or not route["pool"].strip()))
+                or ("unmetered" in route and not isinstance(route["unmetered"], bool))):
             raise ValueError("invalid policy route")
         key = tuple(route[field] for field in ROUTE_KEY)
         if key in routes:
             raise ValueError("duplicate policy route")
         routes[key] = route
+    if any("*" in route[field] for route in routes.values() for field in ROUTE_KEY):
+        from conflux_materialize import materialize_routes
+        routes = materialize_routes(list(routes.values()))
     return routes, pools
 
 
 def load_routes(path):
     return load_policy(path)[0]
-
 
 
 def preflight(parser, args, loader=None):
@@ -53,7 +55,3 @@ def preflight(parser, args, loader=None):
         return list((loader or load_routes)(path).values())
     except (OSError, ValueError) as error:
         parser.error(f"cannot load policy: {error}")
-
-
-def requires_paid(agent, model):
-    return agent.casefold() == "claude" or any(k in model.lower() for k in ("claude", "opus"))

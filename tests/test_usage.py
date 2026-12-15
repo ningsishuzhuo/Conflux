@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
 from io import StringIO
@@ -33,6 +34,15 @@ class UsageTests(unittest.TestCase):
                  keep_open_default=False)
             for agent in ("codex", "antigravity", "dsh", "claude")
         ]}), encoding="utf-8")
+        cache = self.root / ".local/state/conflux/v2/catalog_cache.json"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        now = int(time.time())
+        cache.write_text(json.dumps({
+            f"local:{agent}": dict(agent=agent, environment="local", status="ok", cachedAt=now,
+                                   models=[dict(id="m", resolvedModel="m",
+                                                efforts=[], effortsKnown=True)])
+            for agent in ("codex", "antigravity", "dsh", "claude")
+        }), encoding="utf-8")
         self.orca = fake_orca(self.root / "orca", """import json, os, sys
 receipt = bytes.fromhex(sys.argv[7]).decode("utf-8")
 if json.loads(receipt).get("dispatchId") == "c3" and os.path.isfile("ledger.lock"):
@@ -479,8 +489,8 @@ print(json.dumps({"dispatchId": "c4"}))
         log = logs / "acp-server-20261126_090000-1.log"
         opts = ("--agy-brain-dir", str(brain), "--agy-log-dir", str(logs),
                 "--codex-sessions-dir", str(sessions))
-        for agy, codex, limited, allowed in ((50, 50, False, False), (49, 50, False, True),
-                                               (0, 0, False, False), (49, 50, True, False)):
+        for agy, codex, limited, allowed in ((30, 50, False, False), (29, 50, False, True),
+                                               (0, 0, False, False), (29, 50, True, False)):
             with self.subTest(agy=agy, codex=codex, limited=limited):
                 transcript.write_text(json.dumps(dict(type="PLANNER_RESPONSE", created_at=NOW,
                                                        input_tokens=agy, output_tokens=0)), encoding="utf-8")
