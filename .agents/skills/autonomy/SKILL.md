@@ -22,4 +22,4 @@ conflux v2 next --project P --task T --run R
 3. **用户显式授权最高优先级**：点名 Claude、Antigravity Opus、`dsh` 通道，免二次确认/币种追问，跳 AGY 5h 与 `avoid`/`restricted`（冻结 `userDirective`，未冻结 `--user-directive`/`--authorize-paid`）；仅 `disabled` 与账本不可绕过，协调者提议不算授权，见 [授权决策矩阵](references/authoritative-rules.md#授权决策矩阵)。
 4. 强动作门：派单/验收前读 `references/review-checklists.md` 对应段；异常读 `references/edge-cases.md` 对应段，缺段停报。审写分离：独立审查禁协调会话兼任（Codex 硬隔离、AGY 软约束、Gemini 可选）；外写冻结目标/参数/执行者，变化重确认。
 5. 验收按同快照实测与本次 Task/Dispatch ID 的 `worker_done`，缺证据标未验证，初筛不替代独审；判 `REQUEST_CHANGES` 打回，仅用户显式豁免放行，禁静默降级。冻结后改标准/DAG 回显获用户确认；通过后仅按契约收尾，handoff 前核审查与释放。规则/Skill 改写另冻结。
-6. 上下文按 min(模型实际可用窗口, 可使用最高档) 判，近限才压缩/交接（先 checkpoint），禁切模型/effort。进度走 `conflux v2 progress`（见 [V2](references/v2.md#progress)），禁止生成额外展示文件。
+6. 上下文按 min(模型实际可用窗口, 可使用最高档) 判，近限才压缩/交接（先 checkpoint），禁切模型/effort。进度走 `conflux v2 progress`（见 [V2](references/v2.md#progress)），仅禁额外展示文件；多步任务同步挂宿主实时清单（如 `update_steps`），与 progress 并行不冲突。

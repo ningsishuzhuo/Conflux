@@ -131,6 +131,31 @@ class VerdictTemplateTests(unittest.TestCase):
         self.assertFalse(parsed["succeeded"])
         self.assertEqual(parsed["verdict"], "APPROVE")
 
+    def test_verdict_followed_by_fullwidth_punctuation_or_chinese(self):
+        cases = {
+            "VERDICT: APPROVE；无需返工": "APPROVE",
+            "VERDICT: REQUEST_CHANGES。": "REQUEST_CHANGES",
+            "VERDICT: APPROVE，无需返工": "APPROVE",
+            "VERDICT: APPROVE：无需返工": "APPROVE",
+            "VERDICT: REQUEST_CHANGES）": "REQUEST_CHANGES",
+            "VERDICT: APPROVE】后续说明": "APPROVE",
+            "VERDICT: APPROVE无需返工": "APPROVE",
+            "VERDICT: REQUEST_CHANGES需返工": "REQUEST_CHANGES",
+            "worker_done VERDICT: APPROVE；无需返工": "APPROVE",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(_verdict_from_text(text), expected)
+                self.assertEqual(_extract_verdict({"body": text}), expected)
+
+    def test_glued_english_verdict_words_not_matched(self):
+        for text in ("VERDICT: APPROVED", "VERDICT: APPROVE_X", "VERDICT: APPROVER",
+                     "VERDICT: REQUEST_CHANGES_NOT", "VERDICT: APPROVE1",
+                     "worker_done VERDICT: APPROVED"):
+            with self.subTest(text=text):
+                self.assertIsNone(_verdict_from_text(text))
+                self.assertIsNone(_extract_verdict({"body": text}, text))
+
 
 class RelatedReviewerTests(unittest.TestCase):
     def _dag(self, **reviewer_kw):

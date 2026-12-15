@@ -14,13 +14,13 @@ from conflux_routing import (
 
 
 _VERDICT_LINE_RE = re.compile(
-    r"(?:^\s*VERDICT\s*[:：]\s*(APPROVE|REQUEST_CHANGES)\b"
-    r"|\bVERDICT\s*[:：]\s*(APPROVE|REQUEST_CHANGES)\s*$)", re.I)
+    r"(?:^\s*VERDICT\s*[:：]\s*(APPROVE|REQUEST_CHANGES)(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])VERDICT\s*[:：]\s*(APPROVE|REQUEST_CHANGES)(?![A-Za-z0-9_]))", re.I)
 _VERDICT_BARE_RE = re.compile(r"^\s*(APPROVE|REQUEST_CHANGES)\s*$", re.I)
-_VERDICT_WORD_RE = re.compile(r"\b(APPROVE|REQUEST_CHANGES)\b", re.I)
+_VERDICT_WORD_RE = re.compile(r"(?<![A-Za-z0-9_])(APPROVE|REQUEST_CHANGES)(?![A-Za-z0-9_])", re.I)
 _TEMPLATE_VERDICT_RE = re.compile(
-    r"\b(?:APPROVE\s*(?:或|or|\||/|、)\s*(?:VERDICT\s*[:：]\s*)?REQUEST_CHANGES"
-    r"|REQUEST_CHANGES\s*(?:或|or|\||/|、)\s*(?:VERDICT\s*[:：]\s*)?APPROVE)\b", re.I)
+    r"(?<![A-Za-z0-9_])(?:APPROVE\s*(?:或|or|\||/|、)\s*(?:VERDICT\s*[:：]\s*)?REQUEST_CHANGES"
+    r"|REQUEST_CHANGES\s*(?:或|or|\||/|、)\s*(?:VERDICT\s*[:：]\s*)?APPROVE)(?![A-Za-z0-9_])", re.I)
 _SYNC_RESULTS = ("launching", "unknown", "running")
 _SUCCESS_STATES = {"succeeded", "success", "completed", "complete", "done", "passed"}
 _FAILURE_STATES = {"failed", "failure", "error", "stopped", "cancelled", "canceled", "abandoned"}
